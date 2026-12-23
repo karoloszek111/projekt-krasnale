@@ -5,7 +5,7 @@ Rozmiary muszą zgadzać się ze stałymi na początku src/shim.c.
 import math
 import random
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from materials import felt, layer, noise, scaled, shade, shape, smooth, stitches, wood
 
@@ -188,6 +188,130 @@ def draw_lights(out_dir):
     shadow.save(out_dir / "shadow.png")
 
 
+# Runy fuþarku jako łamane w kwadracie -1..1
+RUNES = {
+    "step_0": [[(-.35, 1), (-.35, -1)], [(-.35, -.45), (.5, -1)], [(-.35, .15), (.5, -.4)]],        # fehu
+    "step_1": [[(0, 1), (0, -1)], [(-.65, -1), (0, -.15), (.65, -1)]],                              # algiz
+    "step_2": [[(-.6, 1), (.45, -.25), (0, -1), (-.45, -.25), (.6, 1)]],                            # othala
+    "step_3": [[(0, 1), (0, -1)], [(-.6, -.35), (0, -1), (.6, -.35)]],                              # tiwaz
+    "capture": [[(-.7, -1), (.7, 1)], [(.7, -1), (-.7, 1)]],                                        # gebo
+    "skill": [[(-.7, 1), (-.7, -1), (.7, 1), (.7, -1), (-.7, 1)]],                                  # dagaz
+}
+CYAN, GOLD = (72, 222, 255), (255, 184, 28)
+
+
+def glowing(size, mask, colour, blur):
+    """Poświata w kolorze i rozjaśniony rdzeń z podanej maski."""
+    halo = mask.filter(ImageFilter.GaussianBlur(blur)).point([min(255, round(v * 2.2)) for v in range(256)])
+    canvas = empty(size, colour + (0,))
+    canvas.putalpha(ImageChops.lighter(halo, mask))
+    core = mask.filter(ImageFilter.MinFilter(5))
+    canvas.paste(tuple((c + 510) // 3 for c in colour) + (255,), mask=core)
+    return canvas
+
+
+def draw_runes(out_dir):
+    ss = 4
+    size = (CELL_W * ss, CELL_H * ss)
+    for name, strokes in RUNES.items():
+        frame_colour = GOLD if name == "capture" else CYAN
+        rune_colour = CYAN if name.startswith("step") else GOLD
+
+        # Narożniki ramki i elipsa, jak podświetlenia na makiecie
+        def frame(d):
+            for x, sx in ((6, 1), (CELL_W - 6, -1)):
+                for y, sy in ((6, 1), (CELL_H - 6, -1)):
+                    d.line(scaled([(x + 15 * sx, y), (x, y), (x, y + 13 * sy)], ss), fill=255, width=9, joint="curve")
+            d.ellipse([v * ss for v in (14, 12, CELL_W - 14, CELL_H - 12)], outline=255, width=8)
+
+        def rune(d):
+            for line in strokes:
+                pts = scaled([(CELL_W / 2 + x * 13, CELL_H / 2 + y * 15) for x, y in line], ss)
+                d.line(pts, fill=255, width=14, joint="curve")
+                for x, y in pts:
+                    d.ellipse((x - 7, y - 7, x + 7, y + 7), fill=255)
+
+        # Ciemny podkład, żeby złoto było czytelne także na jasnej brzozie
+        both = ImageChops.lighter(shape(frame, size), shape(rune, size)).filter(ImageFilter.GaussianBlur(9))
+        canvas = empty(size, (58, 30, 8, 0))
+        canvas.putalpha(both.point([min(190, v * 2) for v in range(256)]))
+        canvas.alpha_composite(glowing(size, shape(frame, size), frame_colour, 12))
+        canvas.alpha_composite(glowing(size, shape(rune, size), rune_colour, 14))
+        canvas.resize((CELL_W * 2, CELL_H * 2), Image.LANCZOS).save(out_dir / f"rune_{name}.png")
+
+
+def star(cx, cy, r):
+    return [(cx + (r if i % 2 == 0 else r * 0.45) * math.sin(math.pi * i / 5),
+             cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / 5)) for i in range(10)]
+
+
+def draw_stun(path):
+    """Filcowe gwiazdki krążące nad głową ogłuszonego krasnala."""
+    ss, rng = 4, random.Random(70)
+    size = (120 * ss, 60 * ss)
+    canvas = empty(size)
+    ring = shape(lambda d: d.ellipse([v * ss for v in (14, 14, 106, 46)], outline=255, width=2 * ss), size)
+    canvas.alpha_composite(glowing(size, ring, GOLD, 8))
+    for x, y, r in ((24, 24, 13), (96, 24, 13), (60, 44, 15)):
+        mask = shape(lambda d: d.polygon(scaled(star(x, y, r), ss), fill=255), size)
+        layer(canvas, mask, (244, 190, 60), felt(rng, size), 0.2, 2, ss)
+    canvas.resize((120, 60), Image.LANCZOS).save(path)
+
+
+def draw_frost(path):
+    """Kryształy lodu wokół stóp ogłuszonego krasnala."""
+    ss, rng = 4, random.Random(72)
+    size = (152 * ss, 76 * ss)
+    canvas = empty(size)
+    pool = shape(lambda d: d.ellipse([v * ss for v in (12, 38, 140, 74)], fill=150), size)
+    sheet = empty(size, (170, 226, 255, 0))
+    sheet.putalpha(pool.filter(ImageFilter.GaussianBlur(5 * ss)))
+    canvas.alpha_composite(sheet)
+    for x, base, height, lean in ((22, 58, 30, -9), (130, 58, 32, 9), (40, 66, 26, -5), (112, 66, 25, 6),
+                                  (58, 71, 19, -3), (94, 71, 20, 3), (76, 73, 15, 0)):
+        width = height * 0.3
+        tip = (x + lean, base - height)
+        left, right = (x - width, base - 5), (x + width, base - 5)
+        crystal = empty(size)
+        mask = shape(lambda d: d.polygon(scaled([tip, right, (x, base + 2), left], ss), fill=255), size)
+        layer(crystal, mask, (150, 212, 246), felt(rng, size), 0.08, 1, ss)
+        ImageDraw.Draw(crystal).polygon(scaled([tip, (x, base + 2), left], ss), fill=(226, 246, 255, 255))
+        crystal.putalpha(crystal.getchannel("A").point([v * 9 // 10 for v in range(256)]))
+        canvas.alpha_composite(crystal)
+    canvas.resize((152, 76), Image.LANCZOS).save(path)
+
+
+def draw_pip(path):
+    """Guzik odliczający cooldown."""
+    ss, rng = 8, random.Random(73)
+    size = (48 * ss, 48 * ss)
+    canvas = empty(size)
+    for r, tone in ((21, (66, 40, 22)), (17, (226, 170, 82))):
+        mask = shape(lambda d: d.ellipse([v * ss for v in (24 - r, 23 - r, 24 + r, 23 + r)], fill=255), size)
+        layer(canvas, mask, tone, felt(rng, size), 0.2, 2, ss)
+    draw = ImageDraw.Draw(canvas)
+    for dx in (-5, 5):
+        draw.ellipse([v * ss for v in (24 + dx - 3, 20, 24 + dx + 3, 26)], fill=(66, 40, 22, 255))
+    canvas.resize((48, 48), Image.LANCZOS).save(path)
+
+
+def draw_banner(path, colour, winner, seed):
+    ss, rng = 2, random.Random(seed)
+    w, h = 640, 220
+    size = (w * ss, h * ss)
+    canvas = empty(size)
+    layer(canvas, rounded(size, (8, 8, w - 8, h - 12), 24, ss), (124, 80, 46), wood(rng, True, size), 0.42, 5, ss)
+    layer(canvas, rounded(size, (30, 28, w - 30, h - 32), 16, ss), CREAM, felt(rng, size), 0.12, 3, ss)
+    corners = [(40, 38), (w - 40, 38), (w - 40, h - 42), (40, h - 42)]
+    stitches(canvas, corners, colour, 10, 7, 2.4, True, ss)
+    draw = ImageDraw.Draw(canvas)
+    for text, y, points, tone in ((winner, 86, 54, colour), ("Kliknij i zagraj ponownie", 142, 22, (92, 62, 38))):
+        font = ImageFont.load_default(points * ss)
+        draw.text((w * ss / 2, y * ss), text, font=font, fill=tone + (255,), anchor="mm",
+                  stroke_width=ss if points > 40 else 0, stroke_fill=tone + (255,))
+    canvas.resize((w, h), Image.LANCZOS).save(path)
+
+
 # --------------------------------------------------------------------- panele
 
 def circle(cx, cy, r, count=120):
@@ -264,6 +388,15 @@ def draw_all(out_dir):
         draw_moss(out_dir / f"moss_{i}.png", 40 + i)
     draw_background(out_dir / "background.png")
     draw_lights(out_dir)
+    draw_runes(out_dir)
+    draw_stun(out_dir / "stun.png")
+    draw_frost(out_dir / "frost.png")
+    draw_pip(out_dir / "pip.png")
+    # Biały pierścień; shim barwi go na kolor gracza, który rozpalił ogień
+    glow_ring((CELL_W, CELL_H), (9, 13, CELL_W - 9, CELL_H - 5), (255, 255, 255), 5, 5).save(out_dir / "fire_ring.png")
+    draw_banner(out_dir / "win_red.png", RED, "Czerwoni wygrali!", 80)
+    draw_banner(out_dir / "win_blue.png", BLUE, "Niebiescy wygrali!", 81)
     draw_panel(out_dir / "panel_red.png", RED, icons, 60, False)
     draw_panel(out_dir / "panel_blue.png", BLUE, icons, 61, True)
-    print("  birch_0..3, moss_0..3, background, select, turn, shadow, panel_red, panel_blue")
+    print("  birch_0..3, moss_0..3, background, select, turn, shadow, panel_red, panel_blue,\n"
+          "  rune_step_0..3, rune_capture, rune_skill, stun, frost, pip, fire_ring, win_red, win_blue")

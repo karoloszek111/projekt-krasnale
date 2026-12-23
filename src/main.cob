@@ -19,8 +19,6 @@ working-storage section.
 
 linkage section.
 *> Pamięć z sekcji .bss w engine.asm
-01 board-view.
-   05 board-cell    usage binary-char unsigned occurs 64 times.
 01 game-state.
    05 current-turn  usage binary-long.
    05 selected-cell usage binary-long.
@@ -32,7 +30,6 @@ main-program.
     call static "asm_get_board_ptr" returning board-ptr
     call static "asm_get_fx_ptr" returning fx-ptr
     call static "asm_get_game_state" returning state-ptr
-    set address of board-view to board-ptr
     set address of game-state to state-ptr
 
     call static "gfx_init" using by value window-width window-height
@@ -57,16 +54,15 @@ main-program.
     move 0 to return-code
     stop run.
 
-*> Lewy przycisk zaznacza figurę, każde inne kliknięcie odznacza
+*> Lewy przycisk: wybór i ruch, prawy: skill albo rezygnacja
 handle-click.
     call static "gfx_get_click" using
         by reference clicked-cell clicked-button
         returning was-click
     if was-click not = 0
-        move -1 to selected-cell
-        if left-button and clicked-cell >= 0
-            if board-cell(clicked-cell + 1) not = 0
-                move clicked-cell to selected-cell
-            end-if
+        if left-button
+            call static "asm_on_left_click" using by value clicked-cell
+        else
+            call static "asm_on_right_click" using by value clicked-cell
         end-if
     end-if.

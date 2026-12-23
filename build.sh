@@ -23,6 +23,8 @@ mkdir -p build "$DIST"
 
 # --- grafiki ---------------------------------------------------------------
 ASSETS=(background panel_{red,blue} {birch,moss}_{0..3} select turn shadow
+        stun win_{red,blue} rune_step_{0..3} rune_capture rune_skill
+        frost pip fire_ring
         fire barricade mushroom heart heart_blue gnome_{0,1}_{1..6})
 stale=0
 for name in "${ASSETS[@]}"; do
