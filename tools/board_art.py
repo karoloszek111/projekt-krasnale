@@ -1,24 +1,22 @@
-"""Plansza z brzozy i mchu, stół i drewniane panele dla okna 1280x800.
+"""Grafiki 2D do sceny 3D: stół, runy, światła, panele HUD i tablica zasad.
 
-Rozmiary muszą zgadzać się ze stałymi na początku src/shim.c.
+Rozmiary paneli i tablicy muszą zgadzać się ze stałymi na początku src/render.asm.
 """
 import math
 import random
+import re
 import sys
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
-from materials import felt, layer, noise, scaled, shade, shape, smooth, stitches, wood
+from materials import felt, layer, noise, scaled, shade, shape, stitches, wood
 
-WINDOW = (1280, 800)
-CELL_W, CELL_H, CELL_EDGE = 88, 76, 16
-BOARD_X, BOARD_Y = (WINDOW[0] - 8 * CELL_W) // 2, 118
+CELL = 88                                   # układ run i świateł na polu
 PANEL_W, PANEL_H = 240, 752
+RULES_W, RULES_H = 920, 704                 # tablica zasad
+PAGE_W, PAGE_H = 868, 452                   # jej kartka
 
-BIRCH = (232, 208, 165)
-STONES = ((112, 118, 104), (124, 128, 112), (100, 108, 98), (118, 118, 102))
-MOSS = (106, 128, 48)
 RED, BLUE = (178, 34, 38), (44, 80, 152)
 CREAM = (232, 220, 194)
 FONT = Path("/usr/share/fonts/opentype/lobstertwo/LobsterTwo-Bold.otf")   # pakiet fonts-lobstertwo
@@ -45,123 +43,51 @@ def carve(canvas, lines, ss, opacity=0.5):
     tint(canvas, lines, (96, 62, 30), opacity)
 
 
-# ----------------------------------------------------------------------- pola
+# --------------------------------------------------------------- stół i światła
 
-TILE_SS = 4
-TILE = (CELL_W * TILE_SS, (CELL_H + CELL_EDGE) * TILE_SS)
-
-
-def tile_body(colour, texture):
-    """Płytka z wierzchem CELL_W x CELL_H i widocznym bokiem na dole."""
-    canvas = empty(TILE)
-    side = rounded(TILE, (0.5, 8, CELL_W - 0.5, CELL_H + CELL_EDGE - 1), 6, TILE_SS)
-    layer(canvas, side, colour, texture, 0.3, 4, TILE_SS)
-    return canvas, rounded(TILE, (0.5, 0.5, CELL_W - 0.5, CELL_H - 0.5), 6, TILE_SS)
-
-
-def tile_save(canvas, path):
-    canvas.resize((TILE[0] // 2, TILE[1] // 2), Image.LANCZOS).save(path)
-
-
-def moss_cover(rng, top, amount):
-    """Kępki mchu: gęste przy brzegach pola, rzadkie na środku."""
-    edge = Image.radial_gradient("L").resize((TILE[0], CELL_H * TILE_SS))
-    edge = edge.crop((0, 0) + TILE)
-    clumps = Image.blend(noise(rng, 70, 70, TILE), noise(rng, 14, 14, TILE), 0.3)
-    field = Image.blend(clumps, edge, 0.5).filter(ImageFilter.GaussianBlur(3))
-    cut = 255 - amount
-    mask = field.point([max(0, min(255, (v - cut) * 24)) for v in range(256)])
-    return ImageChops.multiply(mask, top)
-
-
-def draw_birch(path, seed):
-    rng = random.Random(seed)
-    canvas, top = tile_body((168, 128, 82), wood(rng, True, TILE))
-    grain = Image.blend(wood(rng, True, TILE), noise(rng, 120, 40, TILE), 0.3)
-    layer(canvas, top, BIRCH, grain, 0.16, 2, TILE_SS)
-
-    # Krótkie ciemne kreski, po których poznaje się brzozę
-    marks = Image.new("L", TILE, 0)
-    draw = ImageDraw.Draw(marks)
-    for _ in range(9):
-        x, y = rng.uniform(8, CELL_W - 18), rng.uniform(8, CELL_H - 8)
-        length = rng.uniform(3, 11)
-        draw.line(scaled([(x, y), (x + length, y + rng.uniform(-0.5, 0.5))], TILE_SS),
-                  fill=rng.randrange(90, 200), width=rng.choice((3, 4, 6)))
-    tint(canvas, marks.filter(ImageFilter.GaussianBlur(1.2)), (92, 64, 42), 0.6)
-
-    lines = Image.new("L", TILE, 0)
-    draw = ImageDraw.Draw(lines)
-    cx, cy = CELL_W / 2, CELL_H / 2
-    if seed % 2:                                      # rzeźbiony węzeł
-        def ring(x, y, rx, ry, width=1.1):
-            draw.ellipse([v * TILE_SS for v in (x - rx, y - ry, x + rx, y + ry)],
-                         outline=255, width=round(width * TILE_SS))
-        ring(cx, cy, 32, 27)
-        ring(cx, cy, 28, 23.5)
-        for dx, dy in ((-9, 0), (9, 0), (0, -7.5), (0, 7.5)):
-            ring(cx + dx, cy + dy, 17, 14)
-            ring(cx + dx, cy + dy, 13.5, 11)
-    else:                                             # słoje wokół sęka
-        kx, ky = cx + rng.uniform(-18, 18), cy + rng.uniform(-12, 12)
-        for k in range(1, 6):
-            draw.ellipse([v * TILE_SS for v in (kx - 5 * k - 3, ky - 2.1 * k, kx + 5 * k + 3, ky + 2.1 * k)],
-                         outline=150, width=2)
-        draw.ellipse([v * TILE_SS for v in (kx - 3, ky - 1.6, kx + 3, ky + 1.6)], fill=230)
-    carve(canvas, ImageChops.multiply(lines, top), TILE_SS, 0.42)
-    tile_save(canvas, path)
-
-
-def draw_moss(path, seed):
-    rng = random.Random(seed)
-    canvas, top = tile_body((62, 74, 50), felt(rng, TILE))
-    layer(canvas, top, (58, 72, 38), felt(rng, TILE), 0.4, 2, TILE_SS)
-
-    # Kamienie w nierównej siatce 2 rzędów
-    split = [rng.uniform(26, 36), rng.uniform(52, 62)], [rng.uniform(34, 54)]
-    middle = rng.uniform(33, 43)
-    if rng.random() < 0.5:
-        split = split[1], split[0]
-    for cuts, y0, y1 in ((split[0], 2, middle), (split[1], middle, CELL_H - 2)):
-        xs = [2, *cuts, CELL_W - 2]
-        for x0, x1 in zip(xs, xs[1:]):
-            def wobble():
-                return rng.uniform(1.2, 4.5)
-            pts = [(x0 + wobble(), y0 + wobble()), ((x0 + x1) / 2, y0 + wobble() / 2),
-                   (x1 - wobble(), y0 + wobble()), (x1 - wobble() / 2, (y0 + y1) / 2),
-                   (x1 - wobble(), y1 - wobble()), ((x0 + x1) / 2, y1 - wobble() / 2),
-                   (x0 + wobble(), y1 - wobble()), (x0 + wobble() / 2, (y0 + y1) / 2)]
-            stone = shape(lambda d: d.polygon(scaled(smooth(pts), TILE_SS), fill=255), TILE)
-            layer(canvas, ImageChops.multiply(stone, top), rng.choice(STONES),
-                  Image.blend(felt(rng, TILE), noise(rng, 60, 60, TILE), 0.4), 0.3, 3, TILE_SS)
-
-    speckle = Image.blend(noise(rng, 5, 5, TILE), noise(rng, 11, 11, TILE), 0.5)
-    layer(canvas, moss_cover(rng, top, 112), MOSS, speckle, 0.75, 2, TILE_SS)
-    layer(canvas, moss_cover(rng, top, 92), (140, 158, 62), speckle, 0.7, 2, TILE_SS)
-    tile_save(canvas, path)
-
-
-# --------------------------------------------------------------- tło i światła
-
-def draw_background(path):
-    ss, rng = 2, random.Random(11)
-    size = (WINDOW[0] * ss, WINDOW[1] * ss)
-    canvas = empty(size, (60, 36, 20, 255))
+def draw_table(path):
+    """Blat widziany z góry; w grze ma ok. 100 pikseli na pole."""
+    size, rng = (2048, 2048), random.Random(11)
+    canvas = empty(size, (48, 28, 16, 255))
     y = 0
-    while y < WINDOW[1]:                              # deski stołu
-        height = rng.randrange(88, 122)
-        plank = shape(lambda d: d.rectangle((0, y * ss, size[0], (y + height - 2) * ss), fill=255), size)
-        base = rng.choice(((138, 92, 54), (128, 84, 48), (146, 99, 59)))
-        layer(canvas, plank, base, wood(rng, True, size), 0.34, 2, ss)
+    while y < size[1]:
+        height = rng.randrange(170, 240)
+        x = -rng.randrange(0, 900)
+        while x < size[0]:
+            length = rng.randrange(1100, 1700)
+            plank = shape(lambda d: d.rounded_rectangle((x, y, x + length - 5, y + height - 5), 8, fill=255), size)
+            base = rng.choice(((138, 92, 54), (124, 82, 47), (148, 100, 59), (132, 86, 52)))
+            layer(canvas, plank, base, wood(rng, True, size), 0.36, 2, 2)
+            x += length
         y += height
+    canvas.convert("RGB").save(path)
 
-    # Cień planszy i przyciemnione brzegi stołu
-    box = (BOARD_X - 6, BOARD_Y + 4, BOARD_X + 8 * CELL_W + 6, BOARD_Y + 8 * CELL_H + CELL_EDGE + 16)
-    shadow = rounded(size, box, 12, ss).filter(ImageFilter.GaussianBlur(11 * ss))
-    tint(canvas, shadow, (20, 10, 4), 0.75)
-    vignette = Image.radial_gradient("L").resize(size)
-    tint(canvas, vignette.point([max(0, v - 70) for v in range(256)]), (18, 9, 4), 0.95)
-    canvas.convert("RGB").resize(WINDOW, Image.LANCZOS).save(path)
+
+def draw_beam(path):
+    """Listwa ramy planszy: ciemne drewno ze słojami wzdłuż."""
+    size, rng = (1024, 128), random.Random(12)
+    canvas = empty(size, (92, 56, 30, 255))
+    layer(canvas, Image.new("L", size, 255), (112, 70, 38), wood(rng, True, size), 0.5, 2, 2)
+    canvas.convert("RGB").save(path)
+
+
+def draw_soft(path, power):
+    """Miękka biała kropka: im większa potęga, tym mniejszy rdzeń."""
+    canvas = empty((128, 128), (255, 255, 255, 0))
+    canvas.putalpha(Image.radial_gradient("L").resize((128, 128)).point(
+        [round(255 * max(0, 1 - v / 181) ** power) if v < 181 else 0 for v in range(256)]))
+    canvas.save(path)
+
+
+def draw_flame(path):
+    """Biały język ognia do barwienia: łza z jasnym dołem."""
+    size = (256, 256)
+    drop = [(128 + 74 * math.sin(a) * (0.5 - 0.5 * math.cos(a)) ** 0.8, 138 - 104 * math.cos(a))
+            for a in (2 * math.pi * i / 80 for i in range(80))]
+    mask = shape(lambda d: d.polygon(drop, fill=255), size).filter(ImageFilter.GaussianBlur(7))
+    canvas = empty(size, (255, 255, 255, 0))
+    canvas.putalpha(mask)
+    canvas.save(path)
 
 
 def glow_ring(size, box, colour, width, blur, ss=2):
@@ -177,18 +103,12 @@ def glow_ring(size, box, colour, width, blur, ss=2):
 
 
 def draw_lights(out_dir):
-    select = glow_ring((CELL_W, CELL_H), (9, 13, CELL_W - 9, CELL_H - 5), (90, 226, 255), 4, 4)
-    edge = rounded(select.size, (2, 2, CELL_W - 2, CELL_H - 2), 6, 2)
-    inner = rounded(select.size, (4.5, 4.5, CELL_W - 4.5, CELL_H - 4.5), 4, 2)
-    select.paste((120, 232, 255, 255), mask=ImageChops.subtract(edge, inner))
-    select.save(out_dir / "select.png")
+    box = (9, 9, CELL - 9, CELL - 9)
+    glow_ring((CELL, CELL), box, (90, 226, 255), 4, 4, 3).save(out_dir / "select.png")
+    # Białe pierścienie, render.asm nadaje im kolor
+    glow_ring((CELL, CELL), box, (255, 255, 255), 5, 5, 3).save(out_dir / "fire_ring.png")
+    glow_ring((CELL, CELL), (12, 12, CELL - 12, CELL - 12), (255, 255, 255), 9, 6, 6).save(out_dir / "wave.png")
     glow_ring((PANEL_W, PANEL_W), (27, 27, PANEL_W - 27, PANEL_W - 27), (255, 200, 84), 6, 8).save(out_dir / "turn.png")
-
-    size = (128, 48)
-    soft = shape(lambda d: d.ellipse((16, 8, 112, 40), fill=170), size).filter(ImageFilter.GaussianBlur(6))
-    shadow = empty(size, (12, 8, 4, 0))
-    shadow.putalpha(soft)
-    shadow.save(out_dir / "shadow.png")
 
 
 # Runy fuþarku jako łamane w kwadracie -1..1
@@ -215,21 +135,21 @@ def glowing(size, mask, colour, blur):
 
 def draw_runes(out_dir):
     ss = 4
-    size = (CELL_W * ss, CELL_H * ss)
+    size = (CELL * ss, CELL * ss)
     for name, strokes in RUNES.items():
         frame_colour = GOLD if name == "capture" else CYAN
         rune_colour = CYAN if name.startswith("step") else GOLD
 
         # Narożniki ramki i elipsa, jak podświetlenia na makiecie
         def frame(d):
-            for x, sx in ((6, 1), (CELL_W - 6, -1)):
-                for y, sy in ((6, 1), (CELL_H - 6, -1)):
+            for x, sx in ((6, 1), (CELL - 6, -1)):
+                for y, sy in ((6, 1), (CELL - 6, -1)):
                     d.line(scaled([(x + 15 * sx, y), (x, y), (x, y + 13 * sy)], ss), fill=255, width=9, joint="curve")
-            d.ellipse([v * ss for v in (14, 12, CELL_W - 14, CELL_H - 12)], outline=255, width=8)
+            d.ellipse([v * ss for v in (14, 12, CELL - 14, CELL - 12)], outline=255, width=8)
 
         def rune(d):
             for line in strokes:
-                pts = scaled([(CELL_W / 2 + x * 13, CELL_H / 2 + y * 15) for x, y in line], ss)
+                pts = scaled([(CELL / 2 + x * 13, CELL / 2 + y * 15) for x, y in line], ss)
                 d.line(pts, fill=255, width=14, joint="curve")
                 for x, y in pts:
                     d.ellipse((x - 7, y - 7, x + 7, y + 7), fill=255)
@@ -240,7 +160,7 @@ def draw_runes(out_dir):
         canvas.putalpha(both.point([min(190, v * 2) for v in range(256)]))
         canvas.alpha_composite(glowing(size, shape(frame, size), frame_colour, 12))
         canvas.alpha_composite(glowing(size, shape(rune, size), rune_colour, 14))
-        canvas.resize((CELL_W * 2, CELL_H * 2), Image.LANCZOS).save(out_dir / f"rune_{name}.png")
+        canvas.resize((256, 256), Image.LANCZOS).save(out_dir / f"rune_{name}.png")
 
 
 def star(cx, cy, r):
@@ -248,40 +168,13 @@ def star(cx, cy, r):
              cy - (r if i % 2 == 0 else r * 0.45) * math.cos(math.pi * i / 5)) for i in range(10)]
 
 
-def draw_stun(path):
-    """Filcowe gwiazdki krążące nad głową ogłuszonego krasnala."""
-    ss, rng = 4, random.Random(70)
-    size = (120 * ss, 60 * ss)
-    canvas = empty(size)
-    ring = shape(lambda d: d.ellipse([v * ss for v in (14, 14, 106, 46)], outline=255, width=2 * ss), size)
-    canvas.alpha_composite(glowing(size, ring, GOLD, 8))
-    for x, y, r in ((24, 24, 13), (96, 24, 13), (60, 44, 15)):
-        mask = shape(lambda d: d.polygon(scaled(star(x, y, r), ss), fill=255), size)
-        layer(canvas, mask, (244, 190, 60), felt(rng, size), 0.2, 2, ss)
-    canvas.resize((120, 60), Image.LANCZOS).save(path)
-
-
-def draw_frost(path):
-    """Kryształy lodu wokół stóp ogłuszonego krasnala."""
-    ss, rng = 4, random.Random(72)
-    size = (152 * ss, 76 * ss)
-    canvas = empty(size)
-    pool = shape(lambda d: d.ellipse([v * ss for v in (12, 38, 140, 74)], fill=150), size)
-    sheet = empty(size, (170, 226, 255, 0))
-    sheet.putalpha(pool.filter(ImageFilter.GaussianBlur(5 * ss)))
-    canvas.alpha_composite(sheet)
-    for x, base, height, lean in ((22, 58, 30, -9), (130, 58, 32, 9), (40, 66, 26, -5), (112, 66, 25, 6),
-                                  (58, 71, 19, -3), (94, 71, 20, 3), (76, 73, 15, 0)):
-        width = height * 0.3
-        tip = (x + lean, base - height)
-        left, right = (x - width, base - 5), (x + width, base - 5)
-        crystal = empty(size)
-        mask = shape(lambda d: d.polygon(scaled([tip, right, (x, base + 2), left], ss), fill=255), size)
-        layer(crystal, mask, (150, 212, 246), felt(rng, size), 0.08, 1, ss)
-        ImageDraw.Draw(crystal).polygon(scaled([tip, (x, base + 2), left], ss), fill=(226, 246, 255, 255))
-        crystal.putalpha(crystal.getchannel("A").point([v * 9 // 10 for v in range(256)]))
-        canvas.alpha_composite(crystal)
-    canvas.resize((152, 76), Image.LANCZOS).save(path)
+def draw_star(path):
+    """Gwiazdka do cząsteczek: jasna, z ciemnym brzegiem, render.asm nadaje jej kolor."""
+    size = (384, 384)
+    canvas = empty(size, (140, 96, 60, 0))
+    canvas.paste((140, 96, 60, 255), mask=shape(lambda d: d.polygon(star(192, 200, 180), fill=255), size))
+    canvas.paste((255, 255, 255, 255), mask=shape(lambda d: d.polygon(star(192, 200, 132), fill=255), size))
+    canvas.resize((128, 128), Image.LANCZOS).save(path)
 
 
 def draw_pip(path):
@@ -389,6 +282,8 @@ LABELS = {
     "name_5": "Berserker z Wałkiem", "name_6": "Król Piernik",
     "turn_0": "Tura Czerwonych", "turn_1": "Tura Niebieskich", "turn_wait": "Czeka na ruch", "turn_cpu": "CPU myśli",
     "again": "Zagraj ponownie", "mode_two": "Tryb: 2 graczy", "mode_cpu": "Tryb: 1 gracz vs CPU",
+    "pick_two": "2 Graczy", "pick_cpu": "1 Gracz vs CPU", "play": "Graj!",
+    "tab_1": "1. Cel gry", "tab_2": "2. Krasnale", "tab_3": "3. Skille i grzyby",
 }
 
 
@@ -413,12 +308,12 @@ def draw_labels(out_dir):
         canvas.save(out_dir / f"digit_{n}.png")
 
 
-def draw_button(path):
+def draw_button(path, tone=(156, 102, 58)):
     ss, rng, w, h = 3, random.Random(90), 260, 48
     size = (w * ss, h * ss)
     canvas = empty(size)
     layer(canvas, rounded(size, (3, 2, w - 3, h - 5), 12, ss), (92, 56, 30), wood(rng, True, size), 0.4, 3, ss)
-    layer(canvas, rounded(size, (7, 6, w - 7, h - 9), 9, ss), (156, 102, 58), wood(rng, True, size), 0.4, 2, ss)
+    layer(canvas, rounded(size, (7, 6, w - 7, h - 9), 9, ss), tone, wood(rng, True, size), 0.4, 2, ss)
     canvas.resize((w * 2, h * 2), Image.LANCZOS).save(path)
 
 
@@ -453,34 +348,220 @@ def draw_smoke(path):
     for _ in range(9):
         x, y, r = rng.uniform(44, 84), rng.uniform(44, 84), rng.uniform(16, 28)
         draw.ellipse((x - r, y - r, x + r, y + r), fill=rng.randrange(170, 250))
-    canvas = empty(size, (128, 122, 118, 0))
+    canvas = empty(size, (255, 255, 255, 0))
     canvas.putalpha(puff.filter(ImageFilter.GaussianBlur(9)))
     canvas.save(path)
+
+
+def draw_burst(path):
+    """Złoty rozbłysk awansu: promienie na przemian długie i krótkie wokół jasnego środka."""
+    size, middle = (256, 256), 128
+    rays = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(rays)
+    for i in range(16):
+        angle, reach = 2 * math.pi * i / 16, 118 if i % 2 == 0 else 84
+        tip = (middle + reach * math.sin(angle), middle - reach * math.cos(angle))
+        side = (13 * math.cos(angle), 13 * math.sin(angle))
+        draw.polygon([(middle + side[0], middle + side[1]), tip, (middle - side[0], middle - side[1])], fill=235)
+    rays = rays.filter(ImageFilter.GaussianBlur(2.5))
+    glow = Image.radial_gradient("L").resize(size).point([max(0, round(255 - v * 1.75)) for v in range(256)])
+    canvas = empty(size, (255, 196, 62, 0))
+    core = glow.point([max(0, v - 120) * 255 // 135 for v in range(256)])
+    canvas.paste((255, 246, 200, 0), mask=core)
+    canvas.putalpha(ImageChops.lighter(rays, glow))
+    canvas.save(path)
+
+
+# --------------------------------------------------------------- tablica zasad
+
+INK, BROWN = (74, 42, 22), (120, 78, 44)
+
+
+def draw_help(path):
+    """Okrągła plakietka ze znakiem zapytania."""
+    ss, rng = 6, random.Random(95)
+    size = (56 * ss, 56 * ss)
+    canvas = empty(size)
+    for r, tone, texture in ((26, (92, 56, 30), wood(rng, True, size)), (22, (206, 60, 46), felt(rng, size))):
+        layer(canvas, shape(lambda d: d.polygon(scaled(circle(28, 27, r), ss), fill=255), size), tone, texture, 0.25, 2, ss)
+    stitches(canvas, circle(28, 27, 18), (255, 226, 176), 5, 4, 1.4, True, ss)
+    ImageDraw.Draw(canvas).text((28 * ss, 26 * ss), "?", font=ImageFont.truetype(str(FONT), 34 * ss),
+                                fill=(255, 243, 214, 255), anchor="mm")
+    canvas.resize((168, 168), Image.LANCZOS).save(path)
+
+
+def draw_tab(path, colour, seed):
+    ss, rng, w, h = 3, random.Random(seed), 280, 56
+    size = (w * ss, h * ss)
+    canvas = empty(size)
+    mask = shape(lambda d: d.rounded_rectangle([v * ss for v in (3, 3, w - 3, h + 20)], 14 * ss, fill=255), size)
+    layer(canvas, mask, colour, felt(rng, size), 0.2, 3, ss)
+    stitches(canvas, [(10, h), (10, 16), (16, 10), (w - 16, 10), (w - 10, 16), (w - 10, h)], (255, 226, 176),
+             8, 6, 1.8, False, ss)
+    canvas.resize((w * 2, h * 2), Image.LANCZOS).save(path)
+
+
+def draw_rules_board(path):
+    """Drewniana tablica z filcową kartką, szyldem i miejscem na przyciski."""
+    ss, rng = 2, random.Random(96)
+    size = (RULES_W * ss, RULES_H * ss)
+    canvas = empty(size)
+    layer(canvas, rounded(size, (6, 6, RULES_W - 6, RULES_H - 10), 26, ss), (88, 54, 30), wood(rng, True, size), 0.45, 6, ss)
+    layer(canvas, rounded(size, (18, 18, RULES_W - 18, RULES_H - 22), 18, ss), (134, 88, 50), wood(rng, True, size), 0.42, 3, ss)
+    seams = shape(lambda d: [d.line(scaled([(22, y), (RULES_W - 22, y + rng.uniform(-1, 1))], ss), fill=255, width=ss)
+                             for y in (150, 300, 450, 596)], size)
+    carve(canvas, seams, ss, 0.5)
+    layer(canvas, rounded(size, (200, 22, RULES_W - 200, 74), 14, ss), RED, felt(rng, size), 0.2, 3, ss)
+    stitches(canvas, [(208, 30), (RULES_W - 208, 30), (RULES_W - 208, 66), (208, 66)], (255, 214, 170), 9, 6, 1.8, True, ss)
+    ImageDraw.Draw(canvas).text((RULES_W * ss / 2, 47 * ss), "Krasnalowe Szachy 2.0", anchor="mm",
+                                font=ImageFont.truetype(str(FONT), 36 * ss), fill=(255, 243, 214, 255))
+    x, y = (RULES_W - PAGE_W) // 2, 136
+    layer(canvas, rounded(size, (x, y, x + PAGE_W, y + PAGE_H), 14, ss), CREAM, felt(rng, size), 0.1, 3, ss)
+    stitches(canvas, [(x + 9, y + 9), (x + PAGE_W - 9, y + 9), (x + PAGE_W - 9, y + PAGE_H - 9), (x + 9, y + PAGE_H - 9)],
+             RED, 10, 7, 2, True, ss)
+    for cx, cy in ((30, 30), (RULES_W - 30, 30), (30, RULES_H - 34), (RULES_W - 30, RULES_H - 34)):
+        layer(canvas, shape(lambda d: d.polygon(scaled(circle(cx, cy, 6), ss), fill=255), size), (196, 150, 70),
+              felt(rng, size), 0.2, 2, ss)
+    canvas.save(path)
+
+
+class Page:
+    """Kartka tablicy: tekst i obrazki w podwójnej rozdzielczości na przezroczystym tle."""
+    SS = 2
+
+    def __init__(self, assets):
+        self.assets, self.canvas = assets, empty((PAGE_W * self.SS, PAGE_H * self.SS))
+        self.draw = ImageDraw.Draw(self.canvas)
+
+    def text(self, x, y, text, size=21, colour=INK, width=None, anchor="la", leading=1.22):
+        """Zawija tekst do podanej szerokości i zwraca y pod ostatnią linią."""
+        font, lines = ImageFont.truetype(str(FONT), size * self.SS), [""]
+        text = re.sub(r"\b([aiouwzAIOUWZ]) ", r"\1~", text)  # "i", "w", "z" nie zostają na końcu linii
+        for word in text.split(" "):
+            line = (lines[-1] + " " + word.replace("~", " ")).strip()
+            if width and lines[-1] and font.getlength(line) > width * self.SS:
+                lines.append(word.replace("~", " "))
+            else:
+                lines[-1] = line
+        for line in lines:
+            self.draw.text((x * self.SS, y * self.SS), line, font=font, fill=colour + (255,), anchor=anchor)
+            y += size * leading
+        return y
+
+    def icon(self, name, x, y, w, h, crop=1.0):
+        image = Image.open(self.assets / f"{name}.png").convert("RGBA")
+        image = image.crop((0, 0, image.width, round(image.height * crop)))
+        scale = min(w * self.SS / image.width, h * self.SS / image.height)
+        image = image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
+        self.canvas.alpha_composite(image, (round(x * self.SS + (w * self.SS - image.width) / 2),
+                                            round(y * self.SS + (h * self.SS - image.height) / 2)))
+
+    def tile(self, name, x, y, size=54):
+        """Runa na kawałku ciemnego drewna, żeby było widać jej blask."""
+        box = [v * self.SS for v in (x, y, x + size, y + size)]
+        self.draw.rounded_rectangle(box, 8 * self.SS, fill=(86, 58, 36, 255))
+        self.icon(name, x, y, size, size)
+
+    def save(self, name):
+        self.canvas.save(self.assets / f"{name}.png")
+
+
+def draw_page_goal(out_dir):
+    page = Page(out_dir)
+    page.icon("gnome_1_6", 34, 26, 130, 196)
+    page.icon("heart_blue", 26, 224, 66, 60)
+    page.icon("heart_blue", 104, 224, 66, 60)
+    page.text(206, 26, "Zbij Króla Piernika przeciwnika", 32, RED)
+    y = page.text(206, 74, "Król ma 2 serca. Pierwsze trafienie zabiera jedno i odrzuca napastnika o 1 pole. "
+                           "Drugie kończy partię.", 22, INK, 630)
+    y = page.text(206, y + 8, "Nie ma szacha ani mata. Nikt nie ostrzeże, że król jest w niebezpieczeństwie!",
+                  22, INK, 630)
+    page.text(206, y + 8, "Pozostałe krasnale mają po jednym sercu.", 22, INK, 630)
+    page.text(34, 304, "Sterowanie", 25, RED)
+    for x, rune, label in ((34, "rune_step_0", "ruch"), (170, "rune_capture", "bicie"), (312, "rune_skill", "umiejętność")):
+        page.tile(rune, x, 344)
+        page.text(x + 64, 359, label, 20)
+    page.text(34, 408, "Lewy przycisk zaznacza krasnala i wykonuje ruch.", 18, BROWN)
+    page.text(498, 304, "Kamera", 25, RED)
+    page.text(498, 342, "Przeciągnij z wciśniętym środkowym lub prawym przyciskiem, żeby obrócić stół. Kółko przybliża. "
+                        "Klik środkowym wraca do widoku początkowego.", 19, INK, 336)
+    page.save("page_1")
+
+
+CLASSES = (
+    ("Widłowy", "1 pole w przód, bije na skos. Z linii startowej szarża o 2 pola, która odpycha figurę za celem."),
+    ("Górnik", "Jak wieża. W każdym kierunku może przeskoczyć jedną przeszkodę."),
+    ("Jeździec na Patyku", "Jak skoczek. Po skoku na puste pole zamraża sąsiednich wrogich Widłowych na turę."),
+    ("Alchemik", "Jak goniec, a do tego rzuca ogniem."),
+    ("Berserker z Wałkiem", "Jak hetman, do 4 pól. Po zbiciu ma darmowy krok na wolne pole obok."),
+    ("Król Piernik", "1 pole w dowolną stronę, 2 serca."),
+)
+
+
+def draw_page_classes(out_dir):
+    page = Page(out_dir)
+    for i, (name, text) in enumerate(CLASSES):
+        x, y = 24 + (i % 2) * 416, 20 + (i // 2) * 116
+        page.icon(f"gnome_{i % 2}_{i + 1}", x, y, 72, 108, 0.62)
+        page.text(x + 84, y + 4, name, 24, RED)
+        page.text(x + 84, y + 35, text, 18, INK, 320, leading=1.18)
+    page.draw.rounded_rectangle([v * page.SS for v in (24, 372, PAGE_W - 24, 434)], 12 * page.SS, fill=(244, 198, 92, 255))
+    page.icon("gnome_0_1", 40, 374, 44, 58, 0.62)
+    page.icon("gnome_0_5", 92, 374, 44, 58, 0.62)
+    page.text(152, 379, "Awans: Widłowy, który dojdzie do ostatniego rzędu, od razu staje się Berserkerem z Wałkiem.",
+              20, INK, 660, leading=1.2)
+    page.save("page_2")
+
+
+SKILLS = (
+    ("barricade", "Górnik: barykada", "Stawia płot na pustym polu obok. Płot stoi, dopóki ktoś go nie zaatakuje. Potem 3 tury przerwy."),
+    ("fire", "Alchemik: ognista butelka", "Rzut do 3 pól. Trafiony traci serce, a ogień przez 2 tury blokuje pole wrogom. "
+                                          "Potem 3 tury przerwy."),
+    ("horn", "Król: Zbiórka!", "Raz na partię. Krasnale stojące obok króla idą o 1 pole do przodu, jeśli mają miejsce."),
+    ("mushroom", "Magiczny grzyb", "Wejście na grzyb od razu odnawia skill figury. Nowy grzyb wyrasta na losowym pustym polu."),
+)
+
+
+def draw_page_skills(out_dir):
+    page = Page(out_dir)
+    page.text(PAGE_W / 2, 20, "Skill: zaznacz krasnala i kliknij cel prawym przyciskiem. Zużywa turę.", 22, RED, anchor="ma")
+    for i, (icon, name, text) in enumerate(SKILLS):
+        y = 62 + i * 92
+        page.icon(icon, 30, y, 84, 84)
+        page.text(136, y + 4, name, 24, RED)
+        page.text(136, y + 35, text, 19, INK, 694, leading=1.16)
+    page.save("page_3")
 
 
 def draw_all(out_dir):
     if not FONT.is_file():
         sys.exit(f"BŁĄD: brak fontu {FONT} (pakiet fonts-lobstertwo)")
-    for i in range(4):
-        draw_birch(out_dir / f"birch_{i}.png", 20 + i)
-        draw_moss(out_dir / f"moss_{i}.png", 40 + i)
-    draw_background(out_dir / "background.png")
+    draw_table(out_dir / "table.png")
+    draw_beam(out_dir / "beam.png")
+    draw_soft(out_dir / "glow.png", 2.2)
+    draw_flame(out_dir / "flame.png")
     draw_lights(out_dir)
     draw_runes(out_dir)
-    draw_stun(out_dir / "stun.png")
-    draw_frost(out_dir / "frost.png")
     draw_pip(out_dir / "pip.png")
-    # Biały pierścień; shim barwi go na kolor gracza, który rozpalił ogień
-    glow_ring((CELL_W, CELL_H), (9, 13, CELL_W - 9, CELL_H - 5), (255, 255, 255), 5, 5).save(out_dir / "fire_ring.png")
+    draw_star(out_dir / "star.png")
     draw_labels(out_dir)
     draw_button(out_dir / "button.png")
+    draw_button(out_dir / "button_on.png", (206, 146, 44))
     draw_horn(out_dir / "horn.png")
     draw_smoke(out_dir / "smoke.png")
+    draw_burst(out_dir / "burst.png")
     Image.new("RGB", (4, 4), (255, 255, 255)).save(out_dir / "white.png")
     draw_banner(out_dir / "win_red.png", RED, "Czerwoni wygrali!", 80)
     draw_banner(out_dir / "win_blue.png", BLUE, "Niebiescy wygrali!", 81)
     draw_panel(out_dir / "panel_red.png", RED, 60, False)
     draw_panel(out_dir / "panel_blue.png", BLUE, 61, True)
-    print("  birch_0..3, moss_0..3, background, select, turn, shadow, panel_red, panel_blue,\n"
-          "  rune_step_0..3, rune_capture, rune_skill, stun, frost, pip, fire_ring, win_red, win_blue,\n"
-          "  name_1..6, turn_*, again, mode_*, digit_1..3, button, horn, smoke, white")
+    draw_help(out_dir / "help.png")
+    draw_tab(out_dir / "tab_off.png", (120, 86, 60), 97)
+    draw_tab(out_dir / "tab_on.png", RED, 98)
+    draw_rules_board(out_dir / "rules_board.png")
+    draw_page_goal(out_dir)
+    draw_page_classes(out_dir)
+    draw_page_skills(out_dir)
+    print("  table, beam, glow, flame, star, wave, select, turn, fire_ring, rune_step_0..3, rune_capture, rune_skill,\n"
+          "  panel_red, panel_blue, pip, win_red, win_blue, button, button_on, horn, smoke, burst, white,\n"
+          "  name_1..6, turn_*, again, mode_*, pick_*, play, tab_*, digit_1..3, help, rules_board, page_1..3")

@@ -4,7 +4,8 @@
 ; Próbuje po kolei każdego ruchu i skilla: zapamiętuje stan, wykonuje akcję tymi
 ; samymi procedurami co gracz, ocenia planszę i cofa zmiany. Zostaje najlepsza.
 ; Ocena to wartość figur, kara za figury, które przeciwnik może zaraz zbić lub
-; podpalić, kara za stanie przy wrogim ogniu oraz drobne premie za pozycję.
+; podpalić, kara za stanie przy wrogim ogniu oraz premie za pozycję. Widłowy jest
+; tym cenniejszy, im bliżej awansu, a awans przeciwnika liczy się jak strata.
 ; ============================================================================
 
 HP_VALUE        equ 2000                ; jeden punkt życia króla
@@ -14,7 +15,7 @@ CAPTURE_BONUS   equ 20
 SKILL_COST      equ 15                  ; skill musi coś dać, a nie tylko się zużyć
 STUN_BONUS      equ 15
 FIRE_PENALTY    equ 10                  ; za każdy wrogi płomień obok
-ADVANCE_BONUS   equ 4                   ; Widłowy, za wiersz
+PROMOTION_GAIN  equ 550                 ; Berserker (650) zamiast Widłowego (100)
 CENTRE_BONUS    equ 6                   ; pozostali, środkowe 16 pól
 STATE_QWORDS    equ (state_end - board) / 8
 
@@ -22,11 +23,15 @@ section .rdata
 align 4, db 0
 piece_values    dd 0, 100, 500, 300, 400, 650, 0     ; król liczony osobno, z HP
 
+; Premia Widłowego według liczby wierszy do awansu
+advance_values  dd 0, 150, 60, 30, 16, 8, 4, 0
+
 section .bss
 saved_state     resq STATE_QWORDS
 ai_targets      resb 128                ; kopia valid_moves i skill_moves
 ai_attacked     resb 64                 ; pola bota, w które może trafić wróg
 ai_side         resd 1
+ai_promotions   resd 1                  ; ilu Widłowych wroga może zaraz awansować
 ai_best_score   resd 1
 ai_best_from    resd 1
 ai_best_to      resd 1                  ; 0..63 ruch, 64..127 skill, -1 = pas
@@ -240,6 +245,11 @@ PROC evaluate, 28h, rbx, rsi, rdi, r12
     jmp  .next
 .enemy:
     sub  edi, r8d
+    cmp  edx, FORK                      ; wrogi Widłowy blisko awansu to problem
+    jne  .stunned
+    call position_bonus
+    sub  edi, eax
+.stunned:
     cmp  byte [rsi + rbx + STUN], 0
     je   .next
     add  edi, STUN_BONUS
@@ -254,7 +264,7 @@ PROC evaluate, 28h, rbx, rsi, rdi, r12
 ENDPROC
 
 ; ----------------------------------------------------------------------------
-; int position_bonus(ecx = pole)        premia za miejsce figury bota
+; int position_bonus(ecx = pole)        premia za miejsce figury na tym polu
 ; ----------------------------------------------------------------------------
 align 16
 position_bonus:
@@ -266,12 +276,12 @@ position_bonus:
     shr  edx, 3                         ; wiersz
     cmp  r9d, FORK
     jne  .centre
-    mov  eax, edx                       ; Niebiescy idą w dół
-    test r8d, PLAYER_BIT
-    jnz  .advance
-    xor  eax, 7                         ; Czerwoni w górę: 7 - wiersz
+    test r8d, PLAYER_BIT                ; Czerwoni idą w górę, do wiersza 0
+    jz   .advance
+    xor  edx, 7                         ; Niebiescy w dół: zostało 7 - wiersz
 .advance:
-    imul eax, eax, ADVANCE_BONUS
+    lea  rax, [advance_values]
+    mov  eax, [rax + rdx * 4]
     ret
 .centre:
     xor  eax, eax
@@ -327,14 +337,15 @@ ENDPROC
 ; ----------------------------------------------------------------------------
 ; int threat_penalty(void)
 ; Generuje odpowiedzi przeciwnika i zbiera figury bota, które może on zbić albo
-; trafić ogniem. Najcenniejsza liczy się w całości, reszta w jednej czwartej,
-; bo przeciwnik ma tylko jeden ruch.
+; trafić ogniem. Awans jego Widłowego jest taką samą stratą. Największa strata
+; liczy się w całości, reszta w jednej czwartej, bo przeciwnik ma jeden ruch.
 ; ----------------------------------------------------------------------------
 PROC threat_penalty, 28h, rbx, rsi, rdi, r12
     mov  eax, [ai_side]
     xor  eax, 1
     mov  [turn], eax                    ; generatory pytają, czyja jest tura
     xor  eax, eax
+    mov  [ai_promotions], eax
     lea  rdx, [ai_attacked]
     mov  ecx, 64 / 8
 .clear:
@@ -363,13 +374,19 @@ PROC threat_penalty, 28h, rbx, rsi, rdi, r12
     inc  ecx
     cmp  ecx, 64
     jb   .mark
+    mov  ecx, ebx
+    call can_promote
+    add  [ai_promotions], eax
 .next_enemy:
     inc  ebx
     cmp  ebx, 64
     jb   .enemy
 
+    imul r12d, [ai_promotions], PROMOTION_GAIN  ; suma strat
     xor  edi, edi                       ; największa strata
-    xor  r12d, r12d                     ; suma strat
+    mov  eax, PROMOTION_GAIN
+    test r12d, r12d
+    cmovnz edi, eax
     lea  rdx, [ai_attacked]
     lea  r8, [piece_values]
     xor  ebx, ebx
@@ -407,3 +424,36 @@ PROC threat_penalty, 28h, rbx, rsi, rdi, r12
     shr  r12d, 2
     lea  eax, [rdi + r12]
 ENDPROC
+
+; ----------------------------------------------------------------------------
+; int can_promote(ecx = pole)
+; 1, gdy figura z tego pola to Widłowy, który według valid_moves wejdzie teraz na
+; ostatni wiersz. Atak na barykadę się nie liczy, bo Widłowy zostaje w miejscu.
+; ----------------------------------------------------------------------------
+align 16
+can_promote:
+    lea  r8, [board]
+    xor  eax, eax
+    movzx edx, byte [r8 + rcx]
+    xor  r9d, r9d                       ; pierwsze pole ostatniego wiersza
+    cmp  edx, RED | FORK
+    je   .fork
+    mov  r9d, 7 * 8
+    cmp  edx, BLUE | FORK
+    jne  .no
+.fork:
+    lea  r10d, [r9 + 8]
+.cell:
+    cmp  byte [r8 + r9 + MOVES], 0
+    je   .next
+    cmp  byte [r8 + r9 + FX], FX_BARRICADE
+    jne  .yes
+.next:
+    inc  r9d
+    cmp  r9d, r10d
+    jb   .cell
+.no:
+    ret
+.yes:
+    inc  eax
+    ret

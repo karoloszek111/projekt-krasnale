@@ -9,10 +9,10 @@ working-storage section.
 01 window-height    usage binary-long value 800.
 01 init-status      usage binary-long value 0.
 01 window-closing   usage binary-long value 0.
-01 was-click        usage binary-long value 0.
 01 clicked-cell     usage binary-long value -1.
 01 clicked-button   usage binary-long value 0.
    88 left-button   value 1.
+    88 clicked       value 1 2.
 01 think-frames     usage binary-long value 0.
 01 board-ptr        usage pointer.
 01 fx-ptr           usage pointer.
@@ -29,6 +29,7 @@ linkage section.
    05 rally-used    usage binary-long occurs 2 times.
    05 random-seed   usage binary-long.
    05 cpu-mode      usage binary-long.
+   05 scene-busy    usage binary-long.
 
 procedure division.
 main-program.
@@ -61,17 +62,18 @@ main-program.
     move 0 to return-code
     stop run.
 
-*> Pola 64 i 65 to przyciski: nowa partia i zmiana trybu gry
+*> Od 64 zaczynają się przyciski: nowa partia, tryb gry, tablica zasad
 handle-click.
     call static "gfx_get_click" using
         by reference clicked-cell clicked-button
-        returning was-click
-    if was-click not = 0
+    if clicked
         evaluate true
             when clicked-cell = 64
                 call static "asm_reset_game"
             when clicked-cell = 65
                 call static "asm_toggle_mode"
+            when clicked-cell > 65
+                call static "asm_on_button" using by value clicked-cell
             when left-button
                 call static "asm_on_left_click" using by value clicked-cell
             when other
@@ -79,9 +81,9 @@ handle-click.
         end-evaluate
     end-if.
 
-*> Komputer (Niebiescy) odczekuje pół sekundy, żeby było widać jego ruch
+*> Komputer (Niebiescy) czeka na koniec animacji i jeszcze pół sekundy
 computer-turn.
-    if cpu-mode = 1 and current-turn = 1 and winner = -1
+    if cpu-mode = 1 and current-turn = 1 and winner = -1 and scene-busy = 0
         add 1 to think-frames
         if think-frames > 30
             call static "asm_ai_move"

@@ -21,19 +21,29 @@ done
 rm -rf build "$DIST"
 mkdir -p build "$DIST"
 
-# --- grafiki ---------------------------------------------------------------
-ASSETS=($(sed -n 's/^ *TEX //p' src/render.asm | tr -d ','))   # ta sama lista co w grze
+# --- grafiki, modele i shadery ---------------------------------------------
+# Listy plików są w src/render.asm, więc nowa tekstura albo model trafia tam raz.
+TEXTURES=($(sed -n 's/^ *TEX //p' src/render.asm | tr -d ','))
+MODELS=($(sed -n 's/^ *MODEL //p' src/render.asm | tr -d ','))
+SHADERS=($(grep -o 'assets/shaders/[a-z.]*' src/shim.c | sort -u))
 stale=0
-for name in "${ASSETS[@]}"; do
+for name in "${TEXTURES[@]}"; do
   [[ -f assets/$name.png ]] || stale=1
 done
 if (( stale )); then
   step "Przygotowanie grafik"
   python3 tools/prepare_assets.py
 fi
+for file in "${SHADERS[@]}"; do
+  [[ -f $file ]] || die "brak $file"
+done
+for name in "${MODELS[@]}"; do
+  [[ -f assets/models/$name.glb ]] \
+    || die "brak assets/models/$name.glb (tools/generate_3d_models.py robi go w Blenderze)"
+done
 
 # --- kompilacja ------------------------------------------------------------
-step "NASM: src/engine.asm (z ai.asm i render.asm)"
+step "NASM: src/engine.asm (z ai.asm, render.asm i sound.asm)"
 nasm -f win64 -Wall -i src/ -o build/engine.o src/engine.asm
 
 step "C: src/shim.c"
@@ -79,10 +89,11 @@ copy_dlls "$EXE"
 
 # --- assets ----------------------------------------------------------------
 step "Folder assets/"
-cp -r assets "$DIST/assets"
-for name in "${ASSETS[@]}"; do
-  [[ -f $DIST/assets/$name.png ]] || die "brak assets/$name.png"
-done
+mkdir -p "$DIST/assets/models" "$DIST/assets/shaders"
+for name in "${TEXTURES[@]}"; do cp "assets/$name.png" "$DIST/assets/"; done
+for name in "${MODELS[@]}"; do cp "assets/models/$name.glb" "$DIST/assets/models/"; done
+cp "${SHADERS[@]}" "$DIST/assets/shaders/"
+echo "  ${#TEXTURES[@]} tekstur, ${#MODELS[@]} modeli, ${#SHADERS[@]} shadery"
 
 step "Gotowe: $DIST/"
 ls -l "$DIST"
@@ -104,3 +115,4 @@ awk '
       printf "  .%-5s %8d %7.1f%% %8d %7.1f%%\n", e, all[e], 100 * all[e] / a, code[e], 100 * code[e] / c }
     printf "  %-6s %8d %8s %8d\n", "razem", a, "", c
   }' src/*.asm src/*.cob src/*.c
+echo "  Osobno: shadery GLSL w assets/shaders/ to $(cat "${SHADERS[@]}" | wc -l) linii."

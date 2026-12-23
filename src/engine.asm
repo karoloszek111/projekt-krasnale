@@ -4,7 +4,8 @@
 ; Windows x64 ABI, zasady obowiązujące w tym pliku:
 ;   * argumenty: rcx, rdx, r8, r9, piąty na stosie; wynik w rax
 ;   * przed każdym call: RSP wyrównany do 16 bajtów i 20h bajtów shadow space
-;   * funkcja zachowuje rbx, rbp, rdi, rsi, r12-r15 (xmm nie są używane)
+;   * funkcja zachowuje rbx, rbp, rdi, rsi, r12-r15; z xmm wolno tylko 0-5,
+;     więc xmm6-15 nigdy nie trzeba odkładać
 ;   * flaga kierunku DF jest wyzerowana na wejściu i na wyjściu
 ;   * funkcja, która rusza stos, ma wpis w .pdata i .xdata (robi to makro PROC)
 ;
@@ -18,11 +19,15 @@
 ;   cooldown     ile własnych tur do odnowienia umiejętności
 ;   fx_time      ile tur przeciwnika potrwa jeszcze efekt (0 = bezterminowy)
 ;   fx_owner     RED lub BLUE: kto rozpalił płomień (blokuje tylko wrogów)
-;   anim_from    skąd figura właśnie przyszła + 1, 0 = stoi (dla render.asm)
 ; stun i cooldown należą do figury i wędrują razem z nią.
 ;
-; Bot jest w ai.asm, a układ ekranu i animacje w render.asm. Oba pliki są
-; dołączane na końcu tego, więc całość daje jeden obiekt.
+; Zasady działają natychmiast, a o przebiegu ruchu opowiada kolejka zdarzeń
+; (events): render.asm czyta ją raz na klatkę i rozkłada na skoki, trafienia,
+; cząsteczki i dźwięki. Kolejka należy do stanu gry, więc bot, cofając próbny
+; ruch, cofa też jego zdarzenia.
+;
+; Bot jest w ai.asm, scena 3D w render.asm, a synteza dźwięku w sound.asm.
+; Te pliki są dołączane na końcu tego, więc całość daje jeden obiekt.
 ; ============================================================================
 
 bits 64
@@ -74,6 +79,28 @@ FIRE_RANGE      equ 3
 FIRE_TURNS      equ 2                   ; tury przeciwnika
 SKILL_COOLDOWN  equ 3 + 1               ; 3 własne tury; +1 zjada koniec tej tury
 
+; Zdarzenia dla render.asm: rodzaj i trzy liczby. "Wtedy" to chwila ustalona przez
+; ostatnie EV_WAIT, EV_LUNGE albo EV_THROW, na początku kolejki: teraz.
+EV_RESET        equ 0                   ; nowa partia
+EV_SELECT       equ 1                   ; pole zaznaczonej figury
+EV_MOVE         equ 2                   ; skąd, dokąd: figura skacze wtedy
+EV_WAIT         equ 3                   ; pole: dalej, gdy figura na nim wyląduje
+EV_LUNGE        equ 4                   ; skąd, cel: doskok bez zajęcia pola
+EV_HIT          equ 5                   ; pole, zbita figura, skąd (-1 = ogień)
+EV_KING_HIT     equ 6                   ; pole króla, który stracił 1 HP, skąd
+EV_SMASH        equ 7                   ; pole zniszczonej barykady
+EV_SHOCK        equ 8                   ; pole Berserkera po zbiciu
+EV_STUN         equ 9                   ; pole ogłuszonej figury
+EV_PROMOTE      equ 10                  ; pole awansu
+EV_EAT          equ 11                  ; pole zebranego grzyba, kto (pole figury)
+EV_SPROUT       equ 12                  ; pole nowego grzyba, kto (pole figury)
+EV_BUILD        equ 13                  ; pole barykady, pole Górnika
+EV_THROW        equ 14                  ; skąd, dokąd leci butelka
+EV_IGNITE       equ 15                  ; pole, które zajęło się ogniem
+EV_HORN         equ 16                  ; pole króla: Zbiórka!
+EV_WIN          equ 17                  ; numer zwycięzcy
+EV_MAX          equ 40
+
 ; ------------------------------------------------------------- makra funkcji
 ; PROC nazwa, bajty, rejestry...   prolog razem z danymi do rozwijania stosu
 ; ENDPROC                          etykieta .ret i epilog
@@ -86,6 +113,11 @@ SKILL_COOLDOWN  equ 3 + 1               ; 3 własne tury; +1 zjada koniec tej tu
 %define UNW_r13 13
 %define UNW_r14 14
 %define UNW_r15 15
+
+; ALIGN_BSS n      alignb bez fałszywych ostrzeżeń NASM 2.16 (n to potęga dwójki)
+%macro ALIGN_BSS 1
+    resb -($ - $$) & (%1 - 1)
+%endmacro
 
 %macro PROC 2-*
     align 16
@@ -141,6 +173,18 @@ SKILL_COOLDOWN  equ 3 + 1               ; 3 własne tury; +1 zjada koniec tej tu
 ; Piąty argument funkcji, liczony po prologu PROC
 %define ARG5 rsp + proc_frame + 28h
 
+; EVENT rodzaj, a, b, c     dopisuje zdarzenie; niszczy tylko r10 (adres wpisu)
+EV_A            equ 4
+EV_B            equ 8
+EV_C            equ 12
+%macro EVENT 2-4 0, 0
+    call next_event
+    mov  dword [r10], %1
+    mov  [r10 + EV_A], %2
+    mov  dword [r10 + EV_B], %3
+    mov  dword [r10 + EV_C], %4
+%endmacro
+
 section .xdata rdata align=4
 section .pdata rdata align=4
 
@@ -179,8 +223,6 @@ stun            resb 64
 cooldown        resb 64
 fx_time         resb 64
 fx_owner        resb 64
-anim_from       resb 64
-anim_start      resd 64                 ; początek ruchu w ms, 0 = jeszcze nie ruszył
 tables_end:
 
 FX              equ tile_fx     - board
@@ -190,8 +232,6 @@ STUN            equ stun        - board
 COOLDOWN        equ cooldown    - board
 FX_TIME         equ fx_time     - board
 FX_OWNER        equ fx_owner    - board
-ANIM_FROM       equ anim_from   - board
-ANIM_START      equ anim_start  - board
 
 ; Układ czytany przez main.cob i shim.c: kolejne liczby int
 turn            resd 1                  ; 0 = Czerwoni, 1 = Niebiescy
@@ -202,6 +242,9 @@ free_step       resd 1                  ; 1 = Berserker czeka na darmowy krok
 rally_used      resd 2                  ; Czerwoni, Niebiescy: Zbiórka! już była
 rng             resd 1                  ; stan generatora LCG
 cpu_mode        resd 1                  ; 1 = Niebieskimi gra komputer
+scene_busy      resd 1                  ; 1 = trwa animacja albo widać tablicę zasad
+event_count     resd 1
+events          resd EV_MAX * 4
 state_end:
 
 ; ========================================================================= kod
@@ -241,6 +284,8 @@ PROC asm_init_game, 20h, rdi
     mov  qword [rally_used], 0
     rdtsc                               ; każda partia losuje inaczej
     xor  [rng], eax
+    mov  dword [event_count], 0
+    EVENT EV_RESET, ecx
 ENDPROC
 
 ; ----------------------------------------------------------------------------
@@ -301,6 +346,7 @@ PROC asm_on_left_click, 20h, rbx
     cmp  ecx, [turn]
     jne  .give_up
     mov  [selected], ebx
+    EVENT EV_SELECT, ebx
     mov  ecx, ebx
     call generate_moves
     jmp  .ret
@@ -402,6 +448,11 @@ PROC play_move, 28h, rbx, rsi, rdi, r12
     mov  ecx, esi
     mov  edx, edi
     call move_piece
+    EVENT EV_WAIT, edi
+    test r12d, r12d
+    jz   .no_victim
+    EVENT EV_HIT, edi, r12d, esi
+.no_victim:
 
     and  ebx, CLASS_MASK
     cmp  ebx, FORK
@@ -421,6 +472,8 @@ PROC play_move, 28h, rbx, rsi, rdi, r12
 ; Atak w barykadę niszczy ją, a figura zostaje na miejscu
 .smash:
     mov  byte [rax + rdi + FX], 0
+    EVENT EV_LUNGE, esi, edi
+    EVENT EV_SMASH, edi
     jmp  .finish
 
 ; Szarża w Ciemno: skok o 2 odpycha figurę stojącą tuż za celem
@@ -454,6 +507,7 @@ PROC play_move, 28h, rbx, rsi, rdi, r12
 .rampage:
     test r12d, r12d
     jz   .finish
+    EVENT EV_SHOCK, edi
     mov  [selected], edi
     mov  ecx, edi
     call generate_free_step
@@ -469,6 +523,8 @@ PROC play_move, 28h, rbx, rsi, rdi, r12
     lea  rcx, [king_hp]
     dec  dword [rcx + rax * 4]
     jz   .king_falls
+    EVENT EV_LUNGE, esi, edi
+    EVENT EV_KING_HIT, edi, esi
     mov  ecx, esi
     mov  edx, edi
     call throw_back
@@ -477,8 +533,11 @@ PROC play_move, 28h, rbx, rsi, rdi, r12
     mov  ecx, esi
     mov  edx, edi
     call move_piece
+    EVENT EV_WAIT, edi
+    EVENT EV_HIT, edi, r12d, esi
     mov  eax, [turn]
     mov  [winner], eax
+    EVENT EV_WIN, eax
     call clear_selection
     jmp  .ret
 
@@ -549,9 +608,11 @@ PROC use_skill, 20h, rbx
     cmp  r8d, ALCHEMIST
     je   .fire
     mov  byte [rax + rdx + FX], FX_BARRICADE
+    EVENT EV_BUILD, edx, ebx
     jmp  .finish
 
 .fire:
+    EVENT EV_THROW, ebx, edx
     mov  ecx, edx
     call throw_fire
     cmp  dword [winner], NONE
@@ -563,6 +624,8 @@ PROC use_skill, 20h, rbx
     mov  eax, [turn]
     lea  rdx, [rally_used]
     mov  dword [rdx + rax * 4], 1
+    EVENT EV_HORN, ebx
+    mov  ecx, ebx
     mov  edx, 1
     call rally
 .finish:
@@ -588,9 +651,19 @@ throw_fire:
     shr  eax, 3
     lea  r9, [king_hp]
     dec  dword [r9 + rax * 4]
-    jnz  .ignite
+    jz   .king_falls
+    EVENT EV_KING_HIT, ecx, NONE
+    jmp  .ignite
+.king_falls:
     mov  [winner], r8d
+    EVENT EV_HIT, ecx, BLUE | KING, NONE
+    movzx eax, byte [rdx + rcx]
+    mov  [r10 + EV_B], eax
+    EVENT EV_WIN, r8d
+    jmp  .remove
 .kill:
+    EVENT EV_HIT, ecx, eax, NONE
+.remove:
     mov  byte [rdx + rcx], 0
     mov  byte [rdx + rcx + STUN], 0
     mov  byte [rdx + rcx + COOLDOWN], 0
@@ -599,6 +672,7 @@ throw_fire:
     mov  byte [rdx + rcx + FX], FX_FIRE
     mov  byte [rdx + rcx + FX_TIME], FIRE_TURNS
     mov  [rdx + rcx + FX_OWNER], r8b
+    EVENT EV_IGNITE, ecx
     ret
 
 ; ----------------------------------------------------------------------------
@@ -1047,6 +1121,9 @@ PROC stun_neighbours, 10h, rbx, rsi, rdi
     test edx, edx
     jz   .next
     mov  [rsi + r11 + STUN], dl
+    push r10
+    EVENT EV_STUN, r11d
+    pop  r10
 .next:
     add  r8, 2
     dec  r10d
@@ -1131,11 +1208,15 @@ can_push:
 
 ; ----------------------------------------------------------------------------
 ; move_piece(ecx = z pola, edx = na pole)
-; Przenosi figurę z ogłuszeniem i cooldownem. Jeśli na nowym polu rośnie magiczny
-; grzyb, zeruje cooldown figury, a grzyb przeskakuje na losowe puste pole.
+; Przenosi figurę z ogłuszeniem i cooldownem. Przechodzi tędy każdy ruch, więc
+; tu jest też awans: Widłowy na ostatnim wierszu staje się Berserkerem.
+; Jeśli na nowym polu rośnie magiczny grzyb, zeruje cooldown figury, a grzyb
+; przeskakuje na losowe puste pole.
+; Liść: korzysta tylko z rejestrów ulotnych, jak plant_mushroom.
 ; ----------------------------------------------------------------------------
 align 16
 move_piece:
+    EVENT EV_MOVE, ecx, edx
     lea  rax, [board]
 %macro CARRY 1
     movzx r8d, byte [rax + rcx + %1]
@@ -1145,24 +1226,37 @@ move_piece:
     CARRY 0
     CARRY STUN
     CARRY COOLDOWN
-    mov  byte [rax + rcx + ANIM_FROM], 0
-    lea  r8d, [rcx + 1]
-    mov  [rax + rdx + ANIM_FROM], r8b
-    mov  dword [rax + rdx * 4 + ANIM_START], 0
+
+    mov  r8d, RED | FORK                ; kto awansuje w wierszu 0
+    cmp  edx, 8
+    jb   .last_row
+    mov  r8d, BLUE | FORK               ; a kto w wierszu 7
+    cmp  edx, 7 * 8
+    jb   .landed
+.last_row:
+    cmp  [rax + rdx], r8b
+    jne  .landed
+    add  byte [rax + rdx], BERSERKER - FORK     ; bit gracza zostaje
+    mov  byte [rax + rdx + COOLDOWN], 0
+    EVENT EV_PROMOTE, edx
+.landed:
     cmp  byte [rax + rdx + FX], FX_MUSHROOM
     je   .mushroom
     ret
 .mushroom:
     mov  byte [rax + rdx + COOLDOWN], 0
     mov  byte [rax + rdx + FX], 0
+    EVENT EV_EAT, edx, edx
     ; dalej plant_mushroom
 
 ; ----------------------------------------------------------------------------
-; plant_mushroom()      grzyb na losowym polu bez figury i bez efektu
+; plant_mushroom(edx = pole figury, która zebrała poprzedni)
+; Nowy grzyb na losowym polu bez figury i bez efektu.
 ; Generator LCG: x = x * 1103515245 + 12345 (mod 2^32), wynik z bitów 16..30.
 ; Liść: korzysta tylko z rejestrów ulotnych.
 ; ----------------------------------------------------------------------------
 plant_mushroom:
+    mov  r11d, edx
     lea  r8, [board]
     xor  ecx, ecx
     xor  r9d, r9d                       ; ile jest wolnych pól
@@ -1194,6 +1288,7 @@ plant_mushroom:
     dec  edx
     jns  .find
     mov  byte [r8 + rcx + FX], FX_MUSHROOM
+    EVENT EV_SPROUT, ecx, r11d
 .none:
     ret
 
@@ -1242,6 +1337,24 @@ PROC throw_back, 30h, rbx
     mov  edx, [rsp + 20h]
     call move_piece
 ENDPROC
+
+; ----------------------------------------------------------------------------
+; next_event() -> r10   wolny wpis kolejki; nadmiar trafia w ostatni wpis
+; Zachowuje wszystkie inne rejestry, dlatego wolno ją wołać także z liści.
+; ----------------------------------------------------------------------------
+align 16
+next_event:
+    push rax
+    mov  eax, [event_count]
+    cmp  eax, EV_MAX - 1
+    jae  .full
+    inc  dword [event_count]
+.full:
+    shl  eax, 4
+    lea  r10, [events]
+    add  r10, rax
+    pop  rax
+    ret
 
 ; ----------------------------------------------------------------------------
 ; clear_selection()     brak zaznaczenia oraz puste valid_moves i skill_moves
@@ -1305,3 +1418,4 @@ asm_get_game_state:                     ; int: kolejność jak od etykiety turn
 
 %include "ai.asm"
 %include "render.asm"
+%include "sound.asm"

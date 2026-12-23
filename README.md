@@ -15,26 +15,47 @@ Po zmianie w `Dockerfile` użyj `docker compose build`.
 
 | Plik | Rola |
 |---|---|
-| `src/engine.asm` | stan gry i wszystkie zasady; dołącza dwa następne pliki |
+| `src/engine.asm` | stan gry i wszystkie zasady; dołącza trzy następne pliki |
 | `src/ai.asm` | bot: `asm_ai_move` i ocena planszy |
-| `src/render.asm` | układ ekranu, HUD i animacje: lista sprite'ów na każdą klatkę |
+| `src/render.asm` | scena 3D, kamera, animacje, cząsteczki, HUD i tablica zasad jako gotowe listy do wyświetlenia |
+| `src/sound.asm` | synteza dźwięków |
 | `src/main.cob` | pętla 60 FPS, kliknięcia, tura komputera |
-| `src/shim.c` | funkcje `gfx_*`: okno, mysz i wyświetlenie listy sprite'ów przez raylib |
-| `tools/prepare_assets.py` | tworzy `assets/*.png` ze sprite'ów, `board_art.py` (plansza, panele) i `materials.py` (filc, drewno) |
+| `src/shim.c` | funkcje `gfx_*`: okno, mysz, promień z kursora i wyświetlenie list z `render.asm` przez raylib |
+| `assets/shaders/` | `model.vs` i `model.fs` (oświetlenie PBR, cienie, lód), `depth.fs` (mapa cieni) |
+| `assets/models/` | 17 modeli `.glb` z `tools/generate_3d_models.py` |
+| `tools/prepare_assets.py` | tworzy `assets/*.png` ze sprite'ów, `board_art.py` (stół, runy, panele, tablica zasad) i `materials.py` (filc, drewno) |
 | `build.sh` | kompilacja, linkowanie, DLL i assets do `dist/` |
 
-Na końcu `build.sh` wypisuje liczbę linii `.asm`, `.cob` i `.c`. Skrypt tworzy grafiki tylko wtedy, gdy którejś brakuje. Po podmianie `raw_sprites.png`
-uruchom `docker compose run --rm build python3 tools/prepare_assets.py`.
+Na końcu `build.sh` wypisuje liczbę linii `.asm`, `.cob` i `.c`, a shadery GLSL podaje osobno.
+
+Listy plików z grafiką są tylko w `src/render.asm` (`TEX` i `MODEL`): `build.sh` kopiuje do `dist/` dokładnie to,
+co jest na nich. Brakujące PNG tworzy sam, a po podmianie `raw_sprites.png` uruchom
+`docker compose run --rm build python3 tools/prepare_assets.py`. Modeli `.glb` obraz Dockera nie robi, do tego potrzebny jest Blender
+(`blender --background --python tools/generate_3d_models.py`). Dopisek `-- --texture 512` daje pliki kilka razy mniejsze.
+
+## Sterowanie
+
+| Mysz lub klawisz | Działanie |
+|---|---|
+| lewy przycisk | zaznacza krasnala i wykonuje ruch |
+| prawy przycisk | używa skilla na wskazanym celu |
+| przeciągnięcie środkowym lub prawym | obraca kamerę |
+| kółko | przybliża i oddala |
+| klik środkowym | wraca do widoku początkowego |
+| `?` w rogu | tablica zasad; zamyka ją „Graj!” albo Esc |
+| Esc | zamyka grę |
+
+Partia zaczyna się od tablicy zasad z wyborem trybu.
 
 ## Zasady
 
-Lewy przycisk zaznacza figurę i wykonuje ruch. Runy: cyjan = ruch, złoto = bicie figury lub barykady,
-złota runa w cyjanowej ramce = ruch z umiejętnością klasy. Prawy przycisk używa skilla na polu z małą ikoną
-ognia albo barykady; w każdym innym miejscu to rezygnacja. Skill zużywa turę.
+Runy na polach: cyjan = ruch, złoto = bicie figury lub barykady, złota runa w cyjanowej ramce = ruch
+z umiejętnością klasy. Cel skilla pokazuje zielona butelka, widmowy płot albo róg nad królem; prawy przycisk
+w każdym innym miejscu to rezygnacja. Skill zużywa turę.
 
 | Klasa (kolumna w raw_sprites.png) | Ruch i umiejętność |
 |---|---|
-| 1 Widłowy | 1 w przód, bicie na skos. Szarża w Ciemno: z linii startowej o 2 (oba pola wolne), odpycha figurę stojącą za celem o 1 pole, jeśli jest dokąd |
+| 1 Widłowy | 1 w przód, bicie na skos. Szarża w Ciemno: z linii startowej o 2 (oba pola wolne), odpycha figurę stojącą za celem o 1 pole, jeśli jest dokąd. Awans: na ostatnim wierszu (0 dla Czerwonych, 7 dla Niebieskich) od razu staje się Berserkerem z cooldownem 0, także po Zbiórce!; darmowy krok po zbiciu ma dopiero od następnego ruchu |
 | 2 Górnik | jak wieża, w każdym kierunku może przeskoczyć jedną przeszkodę i iść lub bić dalej |
 | 3 Jeździec na Patyku | jak skoczek; po ruchu na puste pole sąsiedni wrodzy Widłowi tracą następną turę |
 | 4 Alchemik | jak goniec |
@@ -59,7 +80,22 @@ Nie ma szacha ani mata: gra kończy się zbiciem króla. Gracz 0 to Czerwoni, gr
 
 Przycisk pod planszą przełącza „2 graczy” i „1 gracz vs CPU”, także w trakcie partii. Komputer gra Niebieskimi.
 Bot sprawdza każdy swój ruch i skill, a potem ocenia planszę: wartość figur, premia za bicie, kara za figury,
-które przeciwnik może zaraz zbić lub podpalić, i kara za stanie obok wrogiego ognia. Wagi są na początku `src/ai.asm`.
+które przeciwnik może zaraz zbić lub podpalić, i kara za stanie obok wrogiego ognia. Widłowy zyskuje na wartości z każdym wierszem bliżej awansu, a możliwy awans
+Widłowego gracza bot traktuje jak stratę figury. Wagi są na początku `src/ai.asm`.
+
+## Scena 3D (render.asm)
+
+Pole ma bok 1, plansza leży na `y = 0`, kolumna rośnie z `x`, wiersz z `z`. Co klatkę `asm_build_scene` układa:
+
+- `asm_items`: modele z gotową macierzą 4x4, kolorem i parametrami shadera (wygięcie czapki, lód, blask),
+- `asm_quads`: runy, płomienie, dym i iskry jako cztery rogi w 3D,
+- `asm_sprites`: HUD w układzie 1280x800,
+- `asm_boxes`: pudełka, w które trafia promień myszy (po trzy na pole: płytka, tułów, czapka),
+- `asm_camera`, `asm_light` i `asm_fires`: kamera ze wstrząsami, słońce i światło ognisk.
+
+Zasady nie znają animacji: `engine.asm` dopisuje do kolejki `events` zdarzenia (skok, trafienie, ogień...),
+a `render.asm` zamienia je na ruchy i efekty rozłożone w czasie. Tabela `cue_table` łączy każdy efekt z dźwiękiem,
+hitstopem (45 ms), wstrząsem kamery i cząsteczkami, a `class_shape` trzyma skalę figur (Jeździec 0,82, reszta 0,92).
 
 ## Dane w pamięci (engine.asm)
 
@@ -74,8 +110,5 @@ Tablice po 64 bajty, indeks to `wiersz * 8 + kolumna`, wiersz 0 na górze:
 - `fx_owner`: 0 = Czerwoni, 8 = Niebiescy, czyj jest płomień.
 
 `asm_get_game_state()` zwraca wskaźnik do liczb `int`: tura, wybrane pole (-1 = brak), HP Czerwonych,
-HP Niebieskich, zwycięzca (-1 = gra trwa), czy trwa darmowy krok Berserkera, użyta Zbiórka! Czerwonych i Niebieskich, stan generatora LCG, tryb gry (1 = CPU).
-
-## Do zrobienia
-
-Awans Widłowego na końcu planszy.
+HP Niebieskich, zwycięzca (-1 = gra trwa), czy trwa darmowy krok Berserkera, użyta Zbiórka! Czerwonych i Niebieskich, stan generatora LCG, tryb gry (1 = CPU),
+czy scena jeszcze się rusza (wtedy komputer czeka).
