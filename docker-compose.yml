@@ -1,0 +1,12 @@
+services:
+  build:
+    build: .
+    image: krasnale-build
+    # W Linuksie, żeby dist/ należał do Ciebie: UID=$(id -u) GID=$(id -g) docker compose run --rm build
+    user: "${UID:-0}:${GID:-0}"
+    environment:
+      # 1 = okno konsoli z logami raylib i komunikatami libcob
+      DEBUG_CONSOLE: "${DEBUG_CONSOLE:-0}"
+    volumes:
+      - .:/work
+    command: ["bash", "./build.sh"]
