@@ -15,10 +15,10 @@ Po zmianie w `Dockerfile` użyj `docker compose build`.
 
 | Plik | Rola |
 |---|---|
-| `src/engine.asm` | stan gry, mysz, rysowanie; tu trafia cała logika |
-| `src/main.cob` | pętla: `engine_update`, `engine_draw`, aż do zamknięcia okna |
-| `src/shim.c` | raylib bez struktur przez wartość, tylko `int` i wskaźniki |
-| `tools/prepare_assets.py` | `raw_sprites.png` na `assets/*.png` |
+| `src/engine.asm` | stan gry: `board`, `tile_fx`, tura, zaznaczenie, HP; tu trafi cała logika |
+| `src/main.cob` | pętla 60 FPS i obsługa kliknięcia |
+| `src/shim.c` | funkcje `gfx_*`: raylib bez struktur przez wartość, tylko `int` i wskaźniki |
+| `tools/prepare_assets.py` | tworzy `assets/*.png` ze sprite'ów, `board_art.py` (plansza, panele) i `materials.py` (filc, drewno) |
 | `build.sh` | kompilacja, linkowanie, DLL i assets do `dist/` |
 
 `build.sh` tworzy grafiki tylko wtedy, gdy którejś brakuje. Po podmianie `raw_sprites.png`
@@ -29,6 +29,12 @@ uruchom `docker compose run --rm build python3 tools/prepare_assets.py`.
 1 pion (widły), 2 wieża (górnik), 3 skoczek (konik), 4 goniec (czarodziej), 5 hetman (wiking), 6 król.
 Gracz 0 to czerwoni, gracz 1 to niebiescy.
 
+## Dane w pamięci (engine.asm)
+
+- `board[64]`: 0 = puste, inaczej `(gracz << 3) | klasa`; indeks to `wiersz * 8 + kolumna`, wiersz 0 na górze.
+- `tile_fx[64]`: 1 = ognisko, 2 = barykada, 3 = magiczny grzyb.
+- `asm_get_game_state()` zwraca wskaźnik do czterech `int`: tura, wybrane pole (-1 = brak), HP króla Czerwonych, HP króla Niebieskich.
+
 ## Do zrobienia
 
-`move_is_legal` w `engine.asm` przepuszcza na razie każdy ruch.
+Zasady gry. Na razie lewy przycisk zaznacza figurę, a prawy ją odznacza.

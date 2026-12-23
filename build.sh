@@ -22,7 +22,8 @@ rm -rf build "$DIST"
 mkdir -p build "$DIST"
 
 # --- grafiki ---------------------------------------------------------------
-ASSETS=(fire barricade mushroom heart gnome_{0,1}_{1..6})
+ASSETS=(background panel_{red,blue} {birch,moss}_{0..3} select turn shadow
+        fire barricade mushroom heart heart_blue gnome_{0,1}_{1..6})
 stale=0
 for name in "${ASSETS[@]}"; do
   [[ -f assets/$name.png ]] || stale=1
