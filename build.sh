@@ -22,10 +22,7 @@ rm -rf build "$DIST"
 mkdir -p build "$DIST"
 
 # --- grafiki ---------------------------------------------------------------
-ASSETS=(background panel_{red,blue} {birch,moss}_{0..3} select turn shadow
-        stun win_{red,blue} rune_step_{0..3} rune_capture rune_skill
-        frost pip fire_ring
-        fire barricade mushroom heart heart_blue gnome_{0,1}_{1..6})
+ASSETS=($(sed -n 's/^ *TEX //p' src/render.asm | tr -d ','))   # ta sama lista co w grze
 stale=0
 for name in "${ASSETS[@]}"; do
   [[ -f assets/$name.png ]] || stale=1
@@ -36,8 +33,8 @@ if (( stale )); then
 fi
 
 # --- kompilacja ------------------------------------------------------------
-step "NASM: src/engine.asm"
-nasm -f win64 -Wall -o build/engine.o src/engine.asm
+step "NASM: src/engine.asm (z ai.asm i render.asm)"
+nasm -f win64 -Wall -i src/ -o build/engine.o src/engine.asm
 
 step "C: src/shim.c"
 "$CC" -std=c11 -O2 -Wall -Wextra -I"$RAYLIB_PREFIX/include" -c src/shim.c -o build/shim.o
@@ -89,3 +86,21 @@ done
 
 step "Gotowe: $DIST/"
 ls -l "$DIST"
+
+# --- udział assemblera -----------------------------------------------------
+# "kod" pomija puste linie i linie z samym komentarzem.
+step "Linie kodu w src/"
+awk '
+  FNR == 1 { ext = FILENAME; sub(/.*\./, "", ext); block = 0 }
+  { all[ext]++; line = $0; gsub(/^[ \t\r]+/, "", line) }
+  ext == "c" && (block || line ~ /^\/\*/) { block = (line !~ /\*\//); next }
+  line == "" || (ext == "asm" && line ~ /^;/) || (ext == "cob" && line ~ /^\*>/) { next }
+  { code[ext]++ }
+  END {
+    n = split("asm cob c", order, " ")
+    for (i = 1; i <= n; i++) { a += all[order[i]]; c += code[order[i]] }
+    printf "  %-6s %8s %8s %8s %8s\n", "", "linie", "udzial", "kod", "udzial"
+    for (i = 1; i <= n; i++) { e = order[i]
+      printf "  .%-5s %8d %7.1f%% %8d %7.1f%%\n", e, all[e], 100 * all[e] / a, code[e], 100 * code[e] / c }
+    printf "  %-6s %8d %8s %8d\n", "razem", a, "", c
+  }' src/*.asm src/*.cob src/*.c

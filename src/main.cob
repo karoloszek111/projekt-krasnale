@@ -13,6 +13,7 @@ working-storage section.
 01 clicked-cell     usage binary-long value -1.
 01 clicked-button   usage binary-long value 0.
    88 left-button   value 1.
+01 think-frames     usage binary-long value 0.
 01 board-ptr        usage pointer.
 01 fx-ptr           usage pointer.
 01 state-ptr        usage pointer.
@@ -23,6 +24,11 @@ linkage section.
    05 current-turn  usage binary-long.
    05 selected-cell usage binary-long.
    05 king-hp       usage binary-long occurs 2 times.
+   05 winner        usage binary-long.
+   05 free-step     usage binary-long.
+   05 rally-used    usage binary-long occurs 2 times.
+   05 random-seed   usage binary-long.
+   05 cpu-mode      usage binary-long.
 
 procedure division.
 main-program.
@@ -43,6 +49,7 @@ main-program.
     call static "gfx_window_should_close" returning window-closing
     perform until window-closing not = 0
         perform handle-click
+        perform computer-turn
         call static "gfx_begin_frame"
         call static "gfx_draw_board" using
             by value board-ptr fx-ptr selected-cell
@@ -54,15 +61,32 @@ main-program.
     move 0 to return-code
     stop run.
 
-*> Lewy przycisk: wybór i ruch, prawy: skill albo rezygnacja
+*> Pola 64 i 65 to przyciski: nowa partia i zmiana trybu gry
 handle-click.
     call static "gfx_get_click" using
         by reference clicked-cell clicked-button
         returning was-click
     if was-click not = 0
-        if left-button
-            call static "asm_on_left_click" using by value clicked-cell
-        else
-            call static "asm_on_right_click" using by value clicked-cell
+        evaluate true
+            when clicked-cell = 64
+                call static "asm_reset_game"
+            when clicked-cell = 65
+                call static "asm_toggle_mode"
+            when left-button
+                call static "asm_on_left_click" using by value clicked-cell
+            when other
+                call static "asm_on_right_click" using by value clicked-cell
+        end-evaluate
+    end-if.
+
+*> Komputer (Niebiescy) odczekuje pół sekundy, żeby było widać jego ruch
+computer-turn.
+    if cpu-mode = 1 and current-turn = 1 and winner = -1
+        add 1 to think-frames
+        if think-frames > 30
+            call static "asm_ai_move"
+            move 0 to think-frames
         end-if
+    else
+        move 0 to think-frames
     end-if.

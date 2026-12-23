@@ -70,7 +70,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       nasm gcc-mingw-w64-x86-64-posix binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev \
-      libgmp10 python3 python3-pil \
+      libgmp10 python3 python3-pil fonts-lobstertwo \
  && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /opt /opt

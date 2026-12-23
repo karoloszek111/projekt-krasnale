@@ -18,7 +18,11 @@
 ;   cooldown     ile własnych tur do odnowienia umiejętności
 ;   fx_time      ile tur przeciwnika potrwa jeszcze efekt (0 = bezterminowy)
 ;   fx_owner     RED lub BLUE: kto rozpalił płomień (blokuje tylko wrogów)
+;   anim_from    skąd figura właśnie przyszła + 1, 0 = stoi (dla render.asm)
 ; stun i cooldown należą do figury i wędrują razem z nią.
+;
+; Bot jest w ai.asm, a układ ekranu i animacje w render.asm. Oba pliki są
+; dołączane na końcu tego, więc całość daje jeden obiekt.
 ; ============================================================================
 
 bits 64
@@ -28,6 +32,9 @@ global asm_init_game
 global asm_on_left_click
 global asm_on_right_click
 global asm_tick_turn
+global asm_reset_game
+global asm_toggle_mode
+global asm_ai_move
 global asm_get_board_ptr
 global asm_get_fx_ptr
 global asm_get_moves_ptr
@@ -80,7 +87,7 @@ SKILL_COOLDOWN  equ 3 + 1               ; 3 własne tury; +1 zjada koniec tej tu
 %define UNW_r14 14
 %define UNW_r15 15
 
-%macro PROC 3-*
+%macro PROC 2-*
     align 16
 %1:
     %xdefine proc_name %1
@@ -172,6 +179,8 @@ stun            resb 64
 cooldown        resb 64
 fx_time         resb 64
 fx_owner        resb 64
+anim_from       resb 64
+anim_start      resd 64                 ; początek ruchu w ms, 0 = jeszcze nie ruszył
 tables_end:
 
 FX              equ tile_fx     - board
@@ -181,6 +190,8 @@ STUN            equ stun        - board
 COOLDOWN        equ cooldown    - board
 FX_TIME         equ fx_time     - board
 FX_OWNER        equ fx_owner    - board
+ANIM_FROM       equ anim_from   - board
+ANIM_START      equ anim_start  - board
 
 ; Układ czytany przez main.cob i shim.c: kolejne liczby int
 turn            resd 1                  ; 0 = Czerwoni, 1 = Niebiescy
@@ -190,13 +201,18 @@ winner          resd 1                  ; -1 = gra trwa, inaczej numer gracza
 free_step       resd 1                  ; 1 = Berserker czeka na darmowy krok
 rally_used      resd 2                  ; Czerwoni, Niebiescy: Zbiórka! już była
 rng             resd 1                  ; stan generatora LCG
+cpu_mode        resd 1                  ; 1 = Niebieskimi gra komputer
+state_end:
 
 ; ========================================================================= kod
 section .text code align=16
 
 ; ----------------------------------------------------------------------------
 ; void asm_init_game(void)              nowa partia
+; void asm_reset_game(void)             to samo pod przyciskiem "Zagraj ponownie"
+; Wybrany tryb gry (cpu_mode) zostaje bez zmian.
 ; ----------------------------------------------------------------------------
+asm_reset_game:
 PROC asm_init_game, 20h, rdi
     lea  rdi, [board]
     xor  eax, eax
@@ -253,16 +269,14 @@ place_army:
 ; ----------------------------------------------------------------------------
 ; void asm_on_left_click(int cell_idx)
 ; Pole spoza 0..63 znaczy "rezygnuję": odznacza figurę albo kończy turę bez
-; darmowego kroku Berserkera. Po zakończonej partii klik zaczyna nową.
+; darmowego kroku Berserkera.
+; Po końcu partii i w turze komputera klik nic nie robi.
 ; ----------------------------------------------------------------------------
 PROC asm_on_left_click, 20h, rbx
     mov  ebx, ecx
-    cmp  dword [winner], NONE
-    je   .playing
-    call asm_init_game
-    jmp  .ret
-
-.playing:
+    call human_can_act
+    test eax, eax
+    jz   .ret
     cmp  ebx, 64
     jae  .give_up
 
@@ -302,12 +316,9 @@ ENDPROC
 ; ----------------------------------------------------------------------------
 PROC asm_on_right_click, 20h, rbx
     mov  ebx, ecx
-    cmp  dword [winner], NONE
-    je   .playing
-    call asm_init_game
-    jmp  .ret
-
-.playing:
+    call human_can_act
+    test eax, eax
+    jz   .ret
     cmp  ebx, 64
     jae  .give_up
     cmp  dword [free_step], 0
@@ -332,6 +343,31 @@ PROC asm_on_right_click, 20h, rbx
 .give_up:
     call give_up
 ENDPROC
+
+; ----------------------------------------------------------------------------
+; int human_can_act(void)               0 po końcu partii i w turze komputera
+; ----------------------------------------------------------------------------
+align 16
+human_can_act:
+    xor  eax, eax
+    cmp  dword [winner], NONE
+    jne  .no
+    mov  ecx, [cpu_mode]
+    and  ecx, [turn]                    ; komputer gra Niebieskimi (turn = 1)
+    jnz  .no
+    inc  eax
+.no:
+    ret
+
+; ----------------------------------------------------------------------------
+; void asm_toggle_mode(void)            2 graczy <-> 1 gracz vs CPU, także w partii
+; ----------------------------------------------------------------------------
+align 16
+asm_toggle_mode:
+    xor  dword [cpu_mode], 1
+    cmp  dword [free_step], 0
+    je   clear_selection
+    ret
 
 ; ----------------------------------------------------------------------------
 ; give_up()             odznacza albo kończy turę bez darmowego kroku
@@ -1109,6 +1145,10 @@ move_piece:
     CARRY 0
     CARRY STUN
     CARRY COOLDOWN
+    mov  byte [rax + rcx + ANIM_FROM], 0
+    lea  r8d, [rcx + 1]
+    mov  [rax + rdx + ANIM_FROM], r8b
+    mov  dword [rax + rdx * 4 + ANIM_START], 0
     cmp  byte [rax + rdx + FX], FX_MUSHROOM
     je   .mushroom
     ret
@@ -1262,3 +1302,6 @@ align 16
 asm_get_game_state:                     ; int: kolejność jak od etykiety turn
     lea  rax, [turn]
     ret
+
+%include "ai.asm"
+%include "render.asm"

@@ -15,13 +15,15 @@ Po zmianie w `Dockerfile` użyj `docker compose build`.
 
 | Plik | Rola |
 |---|---|
-| `src/engine.asm` | stan gry i wszystkie zasady |
-| `src/main.cob` | pętla 60 FPS, przekazuje kliknięcia do silnika |
-| `src/shim.c` | funkcje `gfx_*`: raylib bez struktur przez wartość, tylko `int` i wskaźniki |
+| `src/engine.asm` | stan gry i wszystkie zasady; dołącza dwa następne pliki |
+| `src/ai.asm` | bot: `asm_ai_move` i ocena planszy |
+| `src/render.asm` | układ ekranu, HUD i animacje: lista sprite'ów na każdą klatkę |
+| `src/main.cob` | pętla 60 FPS, kliknięcia, tura komputera |
+| `src/shim.c` | funkcje `gfx_*`: okno, mysz i wyświetlenie listy sprite'ów przez raylib |
 | `tools/prepare_assets.py` | tworzy `assets/*.png` ze sprite'ów, `board_art.py` (plansza, panele) i `materials.py` (filc, drewno) |
 | `build.sh` | kompilacja, linkowanie, DLL i assets do `dist/` |
 
-`build.sh` tworzy grafiki tylko wtedy, gdy którejś brakuje. Po podmianie `raw_sprites.png`
+Na końcu `build.sh` wypisuje liczbę linii `.asm`, `.cob` i `.c`. Skrypt tworzy grafiki tylko wtedy, gdy którejś brakuje. Po podmianie `raw_sprites.png`
 uruchom `docker compose run --rm build python3 tools/prepare_assets.py`.
 
 ## Zasady
@@ -53,6 +55,12 @@ Wejście na magiczny grzyb zeruje cooldown figury, a grzyb przeskakuje na losowe
 
 Nie ma szacha ani mata: gra kończy się zbiciem króla. Gracz 0 to Czerwoni, gracz 1 to Niebiescy.
 
+## Tryby gry
+
+Przycisk pod planszą przełącza „2 graczy” i „1 gracz vs CPU”, także w trakcie partii. Komputer gra Niebieskimi.
+Bot sprawdza każdy swój ruch i skill, a potem ocenia planszę: wartość figur, premia za bicie, kara za figury,
+które przeciwnik może zaraz zbić lub podpalić, i kara za stanie obok wrogiego ognia. Wagi są na początku `src/ai.asm`.
+
 ## Dane w pamięci (engine.asm)
 
 Tablice po 64 bajty, indeks to `wiersz * 8 + kolumna`, wiersz 0 na górze:
@@ -66,7 +74,7 @@ Tablice po 64 bajty, indeks to `wiersz * 8 + kolumna`, wiersz 0 na górze:
 - `fx_owner`: 0 = Czerwoni, 8 = Niebiescy, czyj jest płomień.
 
 `asm_get_game_state()` zwraca wskaźnik do liczb `int`: tura, wybrane pole (-1 = brak), HP Czerwonych,
-HP Niebieskich, zwycięzca (-1 = gra trwa), czy trwa darmowy krok Berserkera, użyta Zbiórka! Czerwonych i Niebieskich, stan generatora LCG.
+HP Niebieskich, zwycięzca (-1 = gra trwa), czy trwa darmowy krok Berserkera, użyta Zbiórka! Czerwonych i Niebieskich, stan generatora LCG, tryb gry (1 = CPU).
 
 ## Do zrobienia
 

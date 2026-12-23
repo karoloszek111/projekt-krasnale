@@ -4,6 +4,8 @@ Rozmiary muszą zgadzać się ze stałymi na początku src/shim.c.
 """
 import math
 import random
+import sys
+from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
@@ -19,6 +21,7 @@ STONES = ((112, 118, 104), (124, 128, 112), (100, 108, 98), (118, 118, 102))
 MOSS = (106, 128, 48)
 RED, BLUE = (178, 34, 38), (44, 80, 152)
 CREAM = (232, 220, 194)
+FONT = Path("/usr/share/fonts/opentype/lobstertwo/LobsterTwo-Bold.otf")   # pakiet fonts-lobstertwo
 
 
 def empty(size, colour=(0, 0, 0, 0)):
@@ -304,11 +307,8 @@ def draw_banner(path, colour, winner, seed):
     layer(canvas, rounded(size, (30, 28, w - 30, h - 32), 16, ss), CREAM, felt(rng, size), 0.12, 3, ss)
     corners = [(40, 38), (w - 40, 38), (w - 40, h - 42), (40, h - 42)]
     stitches(canvas, corners, colour, 10, 7, 2.4, True, ss)
-    draw = ImageDraw.Draw(canvas)
-    for text, y, points, tone in ((winner, 86, 54, colour), ("Kliknij i zagraj ponownie", 142, 22, (92, 62, 38))):
-        font = ImageFont.load_default(points * ss)
-        draw.text((w * ss / 2, y * ss), text, font=font, fill=tone + (255,), anchor="mm",
-                  stroke_width=ss if points > 40 else 0, stroke_fill=tone + (255,))
+    ImageDraw.Draw(canvas).text((w * ss / 2, 80 * ss), winner, font=ImageFont.truetype(str(FONT), 66 * ss),
+                                fill=colour + (255,), anchor="mm")
     canvas.resize((w, h), Image.LANCZOS).save(path)
 
 
@@ -319,7 +319,7 @@ def circle(cx, cy, r, count=120):
             for i in range(count)]
 
 
-def draw_panel(path, colour, icons, seed, mirrored):
+def draw_panel(path, colour, seed, mirrored):
     ss, rng = 3, random.Random(seed)
     size = (PANEL_W * ss, PANEL_H * ss)
     thread = tuple(min(255, c + 60) for c in colour)
@@ -353,36 +353,114 @@ def draw_panel(path, colour, icons, seed, mirrored):
     stitches(canvas, circle(120, 130, 80), colour, 8, 6, 2.4, True, ss)
 
     # Listwa, proporczyki z guzikami i lniany pas na serca
-    add(lambda d: d.rounded_rectangle([v * ss for v in (10, 326, PANEL_W - 10, 356)], 5 * ss, fill=255),
+    add(lambda d: d.rounded_rectangle([v * ss for v in (10, 340, PANEL_W - 10, 370)], 5 * ss, fill=255),
         (142, 94, 54), wood(rng, True, size), 0.4)
-    for x in (70, 170):
-        flag = [(x - 24, 286), (x + 24, 286), (x + 24, 376), (x, 398), (x - 24, 376)]
+    for x in (44, 196):
+        flag = [(x - 22, 300), (x + 22, 300), (x + 22, 392), (x, 412), (x - 22, 392)]
         add(poly(flag), colour, felt(rng, size))
-        stitches(canvas, [(x - 18, 296), (x - 18, 373), (x, 390), (x + 18, 373), (x + 18, 296)],
+        stitches(canvas, [(x - 16, 310), (x - 16, 389), (x, 404), (x + 16, 389), (x + 16, 310)],
                  thread, 7, 5, 2, False, ss)
-        add(poly(circle(x, 341, 11)), (150, 104, 60), felt(rng, size), 0.2, 2)
+        add(poly(circle(x, 355, 11)), (150, 104, 60), felt(rng, size), 0.2, 2)
         draw = ImageDraw.Draw(canvas)
         for dx, dy in ((-3.5, -3.5), (3.5, -3.5), (-3.5, 3.5), (3.5, 3.5)):
-            draw.ellipse([v * ss for v in (x + dx - 1.4, 341 + dy - 1.4, x + dx + 1.4, 341 + dy + 1.4)],
+            draw.ellipse([v * ss for v in (x + dx - 1.4, 355 + dy - 1.4, x + dx + 1.4, 355 + dy + 1.4)],
                          fill=(58, 34, 18, 255))
     weave = Image.blend(noise(rng, 3, 14, size), noise(rng, 14, 3, size), 0.5)
-    add(lambda d: d.rounded_rectangle([v * ss for v in (7, 238, PANEL_W - 7, 300)], 6 * ss, fill=255),
+    add(lambda d: d.rounded_rectangle([v * ss for v in (7, 262, PANEL_W - 7, 318)], 6 * ss, fill=255),
         (204, 178, 134), weave, 0.55, 3)
-    stitches(canvas, [(14, 245), (PANEL_W - 14, 245), (PANEL_W - 14, 293), (14, 293)], colour, 8, 6, 1.8, True, ss)
+    stitches(canvas, [(14, 269), (PANEL_W - 14, 269), (PANEL_W - 14, 311), (14, 311)], colour, 8, 6, 1.8, True, ss)
 
-    # Filcowe żetony z ikonami
-    for (x, y), icon in zip(((68, 460), (172, 460), (120, 566)), icons):
-        add(poly(circle(x, y, 46)), (150, 100, 58), grain, 0.35)
-        add(poly(circle(x, y, 41)), CREAM, felt(rng, size), 0.12, 2)
-        stitches(canvas, circle(x, y, 36), colour, 7, 5, 1.8, True, ss)
-        picture = icon.resize((56 * ss, 56 * ss), Image.LANCZOS)
-        canvas.alpha_composite(picture, ((x - 28) * ss, (y - 28) * ss))
+    # Filcowe szarfy na nazwę figury i status tury
+    for y0, y1 in ((220, 256), (546, 584)):
+        add(lambda d: d.rounded_rectangle([v * ss for v in (8, y0, PANEL_W - 8, y1)], 9 * ss, fill=255),
+            colour, felt(rng, size), 0.2, 3)
+        stitches(canvas, [(14, y0 + 5), (PANEL_W - 14, y0 + 5), (PANEL_W - 14, y1 - 5), (14, y1 - 5)],
+                 thread, 7, 5, 1.6, True, ss)
+
+    # Żeton skilla
+    add(poly(circle(120, 466, 58)), (150, 100, 58), grain, 0.35)
+    add(poly(circle(120, 466, 52)), CREAM, felt(rng, size), 0.12, 2)
+    stitches(canvas, circle(120, 466, 46), colour, 8, 6, 2, True, ss)
     canvas.resize((PANEL_W, PANEL_H), Image.LANCZOS).save(path)
 
 
+LABELS = {
+    "name_1": "Widłowy", "name_2": "Górnik", "name_3": "Jeździec na Patyku", "name_4": "Alchemik",
+    "name_5": "Berserker z Wałkiem", "name_6": "Król Piernik",
+    "turn_0": "Tura Czerwonych", "turn_1": "Tura Niebieskich", "turn_wait": "Czeka na ruch", "turn_cpu": "CPU myśli",
+    "again": "Zagraj ponownie", "mode_two": "Tryb: 2 graczy", "mode_cpu": "Tryb: 1 gracz vs CPU",
+}
+
+
+def draw_labels(out_dir):
+    """Napisy 220x32 w podwójnej rozdzielczości; raylib nie ma w swoim foncie polskich liter."""
+    for name, text in LABELS.items():
+        ss, size = 2, (440, 64)
+        canvas, mask = empty(size), Image.new("L", size, 0)
+        font = ImageFont.truetype(str(FONT), 23 * ss)
+        ImageDraw.Draw(mask).text((size[0] / 2, size[1] / 2 - ss), text, font=font, fill=255, anchor="mm")
+        canvas.paste((40, 20, 8, 255), mask=ImageChops.offset(mask, 0, 3))
+        canvas.paste((255, 243, 214, 255), mask=mask)
+        canvas.save(out_dir / f"{name}.png")
+    canvas = empty((160, 96))
+    ImageDraw.Draw(canvas).text((80, 46), "Brak\nskilla", font=ImageFont.truetype(str(FONT), 34), fill=(120, 88, 60, 255),
+                                anchor="mm", align="center", spacing=0)
+    canvas.save(out_dir / "no_skill.png")
+    for n in range(1, 4):
+        canvas = empty((48, 48))
+        ImageDraw.Draw(canvas).text((24, 22), str(n), font=ImageFont.truetype(str(FONT), 40),
+                                    fill=(58, 30, 12, 255), anchor="mm")
+        canvas.save(out_dir / f"digit_{n}.png")
+
+
+def draw_button(path):
+    ss, rng, w, h = 3, random.Random(90), 260, 48
+    size = (w * ss, h * ss)
+    canvas = empty(size)
+    layer(canvas, rounded(size, (3, 2, w - 3, h - 5), 12, ss), (92, 56, 30), wood(rng, True, size), 0.4, 3, ss)
+    layer(canvas, rounded(size, (7, 6, w - 7, h - 9), 9, ss), (156, 102, 58), wood(rng, True, size), 0.4, 2, ss)
+    canvas.resize((w * 2, h * 2), Image.LANCZOS).save(path)
+
+
+def draw_horn(path):
+    """Róg do Zbiórki!: zwężający się łuk z okuciami."""
+    ss, rng = 4, random.Random(91)
+    size = (256 * ss, 256 * ss)
+    canvas = empty(size)
+    outer, inner = [], []
+    for i in range(61):
+        t = i / 60
+        angle = math.radians(-20 + 175 * t)
+        x, y, half = 118 + 78 * math.cos(angle), 92 + 92 * math.sin(angle), 34 * (1 - t) ** 0.8 + 6
+        outer.append((x + half * math.cos(angle), y + half * math.sin(angle)))
+        inner.append((x - half * math.cos(angle), y - half * math.sin(angle)))
+    body = outer + inner[::-1]
+    layer(canvas, shape(lambda d: d.polygon(scaled(body, ss), fill=255), size), (206, 158, 98), felt(rng, size), 0.25, 9, ss)
+    for a, b in ((0, 5), (24, 28), (54, 60)):
+        band = outer[a:b + 1] + inner[a:b + 1][::-1]
+        layer(canvas, shape(lambda d: d.polygon(scaled(band, ss), fill=255), size), (112, 66, 34), felt(rng, size), 0.25, 3, ss)
+    mouth = shape(lambda d: d.ellipse([v * ss for v in (152, 34, 232, 72)], fill=255), size)
+    layer(canvas, mouth, (112, 66, 34), felt(rng, size), 0.25, 3, ss)
+    hole = shape(lambda d: d.ellipse([v * ss for v in (162, 40, 222, 66)], fill=255), size)
+    layer(canvas, hole, (44, 24, 12), felt(rng, size), 0.2, 2, ss)
+    canvas.resize((256, 256), Image.LANCZOS).save(path)
+
+
+def draw_smoke(path):
+    rng, size = random.Random(92), (128, 128)
+    puff = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(puff)
+    for _ in range(9):
+        x, y, r = rng.uniform(44, 84), rng.uniform(44, 84), rng.uniform(16, 28)
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=rng.randrange(170, 250))
+    canvas = empty(size, (128, 122, 118, 0))
+    canvas.putalpha(puff.filter(ImageFilter.GaussianBlur(9)))
+    canvas.save(path)
+
+
 def draw_all(out_dir):
-    """Wymaga gotowych fire.png, barricade.png i mushroom.png w out_dir."""
-    icons = [Image.open(out_dir / f"{n}.png").convert("RGBA") for n in ("fire", "barricade", "mushroom")]
+    if not FONT.is_file():
+        sys.exit(f"BŁĄD: brak fontu {FONT} (pakiet fonts-lobstertwo)")
     for i in range(4):
         draw_birch(out_dir / f"birch_{i}.png", 20 + i)
         draw_moss(out_dir / f"moss_{i}.png", 40 + i)
@@ -394,9 +472,15 @@ def draw_all(out_dir):
     draw_pip(out_dir / "pip.png")
     # Biały pierścień; shim barwi go na kolor gracza, który rozpalił ogień
     glow_ring((CELL_W, CELL_H), (9, 13, CELL_W - 9, CELL_H - 5), (255, 255, 255), 5, 5).save(out_dir / "fire_ring.png")
+    draw_labels(out_dir)
+    draw_button(out_dir / "button.png")
+    draw_horn(out_dir / "horn.png")
+    draw_smoke(out_dir / "smoke.png")
+    Image.new("RGB", (4, 4), (255, 255, 255)).save(out_dir / "white.png")
     draw_banner(out_dir / "win_red.png", RED, "Czerwoni wygrali!", 80)
     draw_banner(out_dir / "win_blue.png", BLUE, "Niebiescy wygrali!", 81)
-    draw_panel(out_dir / "panel_red.png", RED, icons, 60, False)
-    draw_panel(out_dir / "panel_blue.png", BLUE, icons, 61, True)
+    draw_panel(out_dir / "panel_red.png", RED, 60, False)
+    draw_panel(out_dir / "panel_blue.png", BLUE, 61, True)
     print("  birch_0..3, moss_0..3, background, select, turn, shadow, panel_red, panel_blue,\n"
-          "  rune_step_0..3, rune_capture, rune_skill, stun, frost, pip, fire_ring, win_red, win_blue")
+          "  rune_step_0..3, rune_capture, rune_skill, stun, frost, pip, fire_ring, win_red, win_blue,\n"
+          "  name_1..6, turn_*, again, mode_*, digit_1..3, button, horn, smoke, white")
